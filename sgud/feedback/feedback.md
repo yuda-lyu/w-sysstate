@@ -1,0 +1,8 @@
+# 回饋
+
+任務結束時對自有套件、全域技能、全域設定之調整提案,一條一列;只增不改,處置結果另記一列並寫明承接哪一列.
+
+| 日期 | 類別 | 對象 | 內容 | 依據 |
+|---|---|---|---|---|
+| 2026-11-30 | 自有套件 | wsemi | `fsWriteTextAtomic`／`fsWriteTextAtomicCore` 之 JSDoc `@returns` 寫「其餘為寫檔或rename之Error物件」,實際回傳者為經 `fsErrSan` 改寫之新 Error(訊息為固定詞彙 `operation failed (code X)`、保留 `code`,注入 fs 自拋之帶 code 錯誤亦然);建議 JSDoc 載明訊息之改寫,使用端才不會以原訊息斷言 | wsemi 1.9.88 `src/fsWriteTextAtomicCore.mjs:114`、`src/_toResultError.mjs`;本套件 `test/unit-atomic.test.mjs` 首跑 4 案因以原訊息斷言而紅 |
+| 2026-11-30 | 自有套件 | w-package-tools | `rollupFiles` 對「具名與預設匯出並用」之入口只印 rollup 之警告即產出 `{ default, … }` 之 UMD,下游經 `main` 之預設匯入取到物件、ESM 之具名匯入取不到;建議於其 README 或〈自有套件之發布與建置腳本〉載明入口只留預設匯出(子函數掛為屬性),或於偵測到並用時中止 | 本套件原型之 `src/WSysstate.mjs` 並用兩者,dist 以 `require` 得 `{ default, judgeStale, … }`、以 `import()` 得 `default` 為物件(實測) |

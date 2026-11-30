@@ -1,0 +1,88 @@
+# 規則帳本
+
+本套件為排程與批次任務之狀態紀錄(`WSysstate`)、逾時判定(`judgeStale`)與告警事項狀態機(`WSysstateAlarm`);Node 專用,依賴 wsemi.需求出處:使用端,Gitea #249.
+
+| 條號 | 規則 | 測試檔 |
+|---|---|---|
+| R-SS-01 | 保留欄位由套件維護 | `test/unit-recorder.test.mjs` |
+| R-SS-02 | 連續失敗輪數之語意 | `test/unit-recorder.test.mjs` |
+| R-SS-03 | 寫檔一律原子 | `test/unit-atomic.test.mjs` |
+| R-SS-04 | 逾時判定 | `test/unit-judgeStale.test.mjs` |
+| R-SS-05 | 告警事項之狀態機 | `test/unit-alarm.test.mjs` |
+| R-SS-06 | 判斷、opt 讀取、訊息、截斷、讀寫檔一律用 wsemi | 盤點指令 |
+| R-SS-07 | 呼叫端之訊息遮憑證(D3) | `test/unit-recorder.test.mjs`、`test/unit-alarm.test.mjs` |
+| R-SS-08 | 輸入之檢測與失敗通道(K2、K3、V4、§5.1、P4、V17) | 四檔皆有 |
+| R-SS-09 | 對外函數固定內建 fs,注入 fs 只在 Core | `test/unit-atomic.test.mjs` |
+| R-SS-10 | 只有預設匯出;建置與標準檔依 dspec | `test/unit-recorder.test.mjs`〈預設匯出〉 |
+
+## R-SS-01:狀態檔之保留欄位由套件維護,呼叫端不得覆寫
+
+- `state`、`time`、`timeStart`、`timeEnd`、`durationMs`、`nRun`、`nFail`、`nFailTotal`、`timeLastOk`、`timeLastErr`、`errMsg`、`skipReason`、`history` 為保留欄位;呼叫端之 `inp` 含之即忽略(`src/WSysstateCore.mjs` 之 `RESERVED`、`pickExtras`).附加欄位為呼叫端之資料,原樣寫入(不遮罩).
+- 驗證:`test/unit-recorder.test.mjs`〈保留欄位不得由inp覆寫〉.
+
+## R-SS-02:連續失敗輪數之語意
+
+- 有錯誤之輪(`error` 至少一次、或 `fail`)結束時 `nFail` 加 1、`errMsg` 為本輪摘要;成功之輪歸零並清空;`begin`、`update`、`skip` 沿用不變.
+- `begin` 時前次狀態仍為 `running` 者(前一輪未結束即被終止),預設計為失敗之一輪(`detectInterrupted`).
+- `state` 為 `error` 者 `errMsg` 不為空:`error` 之空訊息記為 `error (no message)`,`fail` 之空訊息記為 `round failed (no message)`.
+- `history` 只在 `nHistory > 0` 時寫入與沿用(至多 `nHistory` 則).
+- 寫檔失敗時本輪之錯誤與開始時間保留(重置在寫檔成功之後),可再呼叫 `end`.
+- 驗證:`test/unit-recorder.test.mjs`〈一輪之生命週期〉〈錯誤摘要〉〈前次狀態仍為running〉〈skip〉〈nHistory〉;`test/unit-atomic.test.mjs`〈寫檔失敗時本輪之錯誤保留〉.
+
+## R-SS-03:寫檔一律原子,占用類錯誤重試,失敗不留暫存檔
+
+- 一律經 `src/_util.mjs` 之 `writeJson` → wsemi `fsWriteTextAtomicCore`(暫存檔名、重試間隔 50、100、150…毫秒、占用類 EPERM／EBUSY／EACCES 之判定皆由 wsemi 單一擁有);`opt.retries` 預設 3(非負整數,數字字串轉換後使用;非預期改用預設).失敗拋錯(錯誤經 `maskDiagErr`;wsemi 把帶 `code` 之錯誤改為 `operation failed (code X)`、保留 `code`)、目標維持原內容、清除暫存檔.
+- 不選 wsemi 之 Safe 系(`fsCopyFileSafe` 等):其為複製、刪除、更名之安全版,不是寫入文字;寫入狀態檔所需之「暫存檔加改名」正是 `fsWriteTextAtomic`.
+- 站點全集(盤點:Grep `writeJson\(` 於 `src/`):`WSysstateCore.mjs` 之 `write`(1 處)、`WSysstateAlarmCore.mjs` 之 `save`(1 處);兩者皆傳 `retries`.
+- 驗證:`test/unit-atomic.test.mjs`(注入 fs 之占用類錯誤、`retries` 各值、非占用類不重試、失敗不留暫存且目標不變、對外函數以內建 fs 寫入之接線案).
+
+## R-SS-04:逾時判定以群組內最新時間、超過才算
+
+- 門檻(分鐘)為函數或同一正數(數字字串亦可);超過(不含等於)才算;時間無效或群組內無有效時間者不判.
+- 驗證:`test/unit-judgeStale.test.mjs`.
+
+## R-SS-05:告警事項之去重、恢復與重試節流
+
+- 已通知者不重複通知;連續 `nMissRecover` 次不成立才恢復,未通知者靜默移除;只在寄送失敗後依 `retryMs` 節流;寄送前先記失敗時間、成功才清除;`send` 為 null(或非函數)時保留待通知;`resolveReason` 回空字串或拋錯時理由為 `recovered`.
+- `issues` 非陣列或任一事項無效即 reject,不讀寫狀態檔(原型把非陣列當成「本輪無事項」,漏傳兩輪即誤報已恢復).
+- 驗證:`test/unit-alarm.test.mjs`.
+
+## R-SS-06:判斷、opt 讀取、訊息、截斷、讀寫檔一律用 wsemi,不自寫等價實作
+
+- 用 `isestr`、`isobj`、`isfun`、`iseint`、`isenum`、`getOptReader`、`getErrorMessage`、`strTruncate`、`maskDiagText`、`maskDiagErr`、`fsReadTextCore`、`fsWriteTextAtomicCore`(皆以 `wsemi/src/<名>.mjs` 深層匯入;不用底線開頭之內部模組).
+- 自寫而保留者:`formatTimeDef`(wsemi 之 `now2str` 只取現在、`genClockTZ` 須給時區,皆不收 Date)、`toMs`(狀態檔之時間值轉毫秒)、`normState`(本套件之欄位整理).
+- 盤點:Grep `^import .* from 'wsemi/src/_` 於 `src/` 須 0 筆;Grep `Atomics\.wait|renameSync|readFileSync|BUSY_CODES` 於 `src/` 只得兩個 Core 之 JSDoc(注入 fs 須提供之方法)各 1 筆,程式碼 0 筆.
+
+## R-SS-07:呼叫端之訊息遮憑證(診斷輸出與遮罩 D3;比照排程調度類不套 D2)
+
+- 經 `src/_util.mjs` 之 `maskText`(`getErrorMessage` 後 `maskDiagText(s, [])`,只遮憑證:網址帳密、password=／token= 等鍵值、Bearer).
+- 站點全集(盤點:Grep `maskText\(` 於 `src/`):紀錄器 `error`、`fail`、`skip`(3 處;`errMsg`、`history[].errMsg`、`getRound().errMsgs` 由 `error`／`fail` 之已遮文字組成);告警 `pickIssue` 之字串欄位(key 除外)、恢復理由、`send` 之錯誤(3 處).寫檔失敗之錯誤經 `maskErr`(`maskDiagErr`).
+- 刻意不遮:事項之 `key`(識別字,遮罩可使不同事項合併;README 載明勿放憑證)、紀錄器之附加欄位(呼叫端之資料)、事項之非字串欄位.
+- 驗證:`test/unit-recorder.test.mjs`〈憑證遮罩〉(含 wsemi 共用語料 T07 之接線)、`test/unit-alarm.test.mjs`〈憑證遮罩〉.
+
+## R-SS-08:輸入之檢測與失敗通道
+
+| 入口 | 一般參數 | opt | 通道 |
+|---|---|---|---|
+| `WSysstate(fdState, opt)`、`WSysstateAlarm(fpState, opt)` | 非空字串、不含 NUL | V4 | 同步 throw |
+| 紀錄器 `begin`／`update`／`end`(inp)、`fail`(errMsg, inp)、`skip`(reason, inp) | inp:undefined／null 為未給,其餘非一般物件無效;訊息為任意值(X) | — | 同步 throw,先於寫檔;`fail` 之 inp 無效時不記錯誤 |
+| `readSysstate(fp)` | 非空字串、不含 NUL(無效不當成不存在,P4) | 無 opt | 同步 throw |
+| `judgeStale(items, opt)` | 陣列 | V4 | 同步 throw |
+| `round(issues, opt)` | 陣列,各事項為一般物件且含非空字串 key | V4 | reject,先於讀寫狀態檔 |
+| `isDue(minMs, now)` | 帶預設之位置參數(視同 opt 鍵,K2) | — | 非預期改用預設 |
+
+- opt 各鍵一律經 `getOptReader`(K3:非預期視為未給、改用預設;`opt.debug` 為 true 時警告,不含傳入之值);數字類收數字字串(K7),轉換後使用(K4).
+- 函數型選項(`opt.now`)回傳無效時,於使用時同步 throw `invalid opt.now: must return a valid Date or milliseconds`.
+- 訊息依 V19:`invalid <名稱>: must be <種類描述>`,不含輸入值(V20).
+- 驗證:各測試檔之〈一般參數無效〉〈opt本身非一般物件〉〈opt各鍵非預期〉案.
+
+## R-SS-09:對外函數固定內建 fs,注入 fs 只在 Core
+
+- `WSysstate`、`WSysstateAlarm`、`readSysstate` 固定內建 fs(比照 wsemi 對外 fs 函數);`WSysstateCore`、`WSysstateAlarmCore` 收注入之 fs,只供測試注入寫檔之占用類錯誤,不列入對外介面(README 不載).原型之 `opt.fs` 已移除.
+- 驗證:`test/unit-atomic.test.mjs`(Core 注入案,與對外函數以內建 fs 寫入之接線案).
+
+## R-SS-10:只有預設匯出;建置與標準檔依 dspec
+
+- `src/WSysstate.mjs` 只有預設匯出,`judgeStale`、`WSysstateAlarm`、`readSysstate` 掛為其屬性(dist 為 UMD:具名與預設並用時,下游之預設匯入取到物件、ESM 之具名匯入取不到).
+- `toolg/gDistRollup.mjs` 為單一入口 `WSysstate.mjs`(`'./src'`、`'./dist'`,external 為 `path`、`fs`);其餘 toolg、`script.txt`、設定檔依〈自有套件之發布與建置腳本〉A 型,參照 w-syslog.無 `.npmignore`(〈自有套件之npm發布範圍〉之兩種情形皆不符).
+- 驗證:`test/unit-recorder.test.mjs`〈預設匯出掛有…〉;dist 以 `node toolg/gDistRollup.mjs` 建置後以 require／import 載入.

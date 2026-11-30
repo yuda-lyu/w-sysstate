@@ -1,0 +1,53 @@
+import fs from 'fs'
+import WSysstateAlarmCore from './WSysstateAlarmCore.mjs'
+
+
+/**
+ * 告警事項之狀態機: 由呼叫端每輪給出「目前成立之事項」, 本函數負責去重、恢復判定、通知之時機與重試節流, 狀態存於一個json檔
+ *
+ * - 新事項列入待通知; 已通知者不重複通知; 成立期間事項之其他欄位隨本輪更新
+ * - 事項連續opt.nMissRecover次評估皆不成立才算恢復(避免讀檔偶發失敗造成誤報恢復又再告警); 已通知者列入待寄之恢復通知, 未通知者靜默移除
+ * - 有待通知或待寄之恢復時呼叫send一次(新增與恢復合併); send回傳true才標記已通知並清空待寄之恢復
+ * - send失敗(回傳非true或拋錯)後opt.retryMs內不再嘗試; 寄送前先寫入狀態並記失敗時間(成功才清除), send卡住而被呼叫端之時限結束時, 下一輪亦依失敗時間節流, 不致每輪卡住
+ * - 寄送之內容格式(標題、收件人)由呼叫端於send內決定; 無法寄送(如未設收件人)時呼叫端傳send為null, 事項保留待通知
+ * - 事項之key為識別字原樣保存(勿放入憑證); 其餘字串欄位(title、detail等)、恢復理由與round回傳之err經wsemi maskDiagText遮憑證後才保存或回傳; 非字串欄位原樣
+ * - round之issues為必須參數: 非陣列、或任一事項非一般物件或缺非空字串key時reject且不讀寫狀態檔(本輪不評估; 避免漏傳或錯傳事項而誤判恢復)
+ * - 寫入一律原子(同WSysstate); 不處理多行程同時寫同一狀態檔, 同一行程內亦勿並行呼叫round(前一輪resolve後再呼叫)
+ *
+ * @param {String} fpState 輸入狀態檔路徑非空字串(不含NUL字元), 必須給定
+ * @param {Object} [opt={}] 輸入設定物件, 預設{}
+ * @param {Number} [opt.nMissRecover=2] 輸入連續幾次不成立才算恢復正整數(數字字串亦可), 預設2
+ * @param {Number} [opt.retryMs=600000] 輸入send失敗後幾毫秒內不再嘗試非負整數(數字字串亦可), 預設600000
+ * @param {Number} [opt.nRecoverKeep=200] 輸入待寄之恢復通知最多保留幾則正整數(數字字串亦可), 預設200
+ * @param {Function} [opt.now=null] 輸入時鐘函數(回傳Date或毫秒數, 回傳無效時拋錯), 預設null代表目前時間; round之now優先
+ * @param {Function} [opt.formatTime] 輸入時間轉字串函數(傳入Date), 預設本地時間之ISO 8601含時區位移
+ * @param {Number} [opt.retries=3] 輸入寫檔之改名遇占用類錯誤之重試次數非負整數(數字字串亦可), 預設3
+ * @param {Boolean} [opt.debug=false] 輸入是否於opt之鍵(及isDue之參數)非預期而改用預設時輸出警告布林值, 須恰為true才生效, 警告不含傳入之值, 預設false
+ * @param {Function} [opt.funLog=null] 輸入警告輸出函數(msg, { fn, reason, key }), 僅opt.debug為true時讀取, 預設null
+ * @returns {Object} 回傳 { fp, read(), isDue(minMs, now), round(issues, opt) }: read回傳狀態(不存在或損毀為{});
+ * isDue回傳距前次評估是否已達minMs毫秒(minMs預設0、now預設opt.now, 非預期者改用預設);
+ * round回傳Promise, resolve { sent, reason, toNotify, recovers, nActive, err }(reason為'nothing'、'no-sender'、'retry-wait'、'send-failed'或'sent'), round之opt可給now(Date或毫秒數)、send(async({ toNotify, recovers })回傳true代表成功, null為無法寄送)、resolveReason((key, item)回傳字串, 預設'recovered')、debug、funLog;
+ * issues或round之opt無效、寫檔失敗時reject Error
+ * @throws {Error} fpState無效時throw Error('invalid fpState: must be a non-empty string'); opt非一般物件時throw Error('invalid opt: must be an object')
+ * @example
+ * need test in nodejs.
+ *
+ * import { WSysstateAlarm } from 'w-sysstate'
+ *
+ * let al = WSysstateAlarm('./monitor/_alarm/state.json', { nMissRecover: 2, retryMs: 10 * 60 * 1000 })
+ * if (al.isDue(60 * 1000)) {
+ *     let issues = [{ key: 'fail:jobA', title: 'jobA failed 3 rounds', detail: 'connect timeout' }]
+ *     let r = await al.round(issues, {
+ *         send: async({ toNotify, recovers }) => sendMail(toNotify, recovers), //回傳true代表成功
+ *     })
+ *     console.log(r.reason)
+ *     // => sent
+ * }
+ *
+ */
+function WSysstateAlarm(fpState, opt = {}) {
+    return WSysstateAlarmCore(fpState, opt, fs) //固定使用內建fs
+}
+
+
+export default WSysstateAlarm

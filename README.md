@@ -1,0 +1,200 @@
+# w-sysstate
+A tool for recording the state of scheduled or batch jobs, judging staleness, and tracking alarm issues.
+
+![language](https://img.shields.io/badge/language-JavaScript-orange.svg) 
+[![npm version](http://img.shields.io/npm/v/w-sysstate.svg?style=flat)](https://npmjs.org/package/w-sysstate) 
+[![license](https://img.shields.io/npm/l/w-sysstate.svg?style=flat)](https://npmjs.org/package/w-sysstate) 
+[![npm download](https://img.shields.io/npm/dt/w-sysstate.svg)](https://npmjs.org/package/w-sysstate) 
+[![npm download](https://img.shields.io/npm/dm/w-sysstate.svg)](https://npmjs.org/package/w-sysstate) 
+[![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-sysstate.svg)](https://www.jsdelivr.com/package/npm/w-sysstate)
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-sysstate/global.html).
+
+## Core
+> Three parts that can be used separately (Node.js only):
+> 1. **`WSysstate` (default export)**: state recorder. One json file per job keeps its state (`running`, `done`, `error`, skipped) and round statistics (consecutive failed rounds, total failures, duration and error summary of the last round, optional history), for monitoring pages, staleness checks and alarms.
+> 2. **`judgeStale`**: staleness check. Judges whether the last update time of each state is too old; items of the same group (e.g. sub-items processed one by one by a single process) are judged by the newest time in the group.
+> 3. **`WSysstateAlarm`**: alarm issue state machine. The caller gives the issues that hold in each round; this package handles de-duplication, recovery, when to notify, and throttling after a failed send. The delivery channel (email, etc.) and the message content are provided by the caller.
+>
+> Built on [wsemi](https://github.com/yuda-lyu/wsemi): writes are atomic (`fsWriteTextAtomic`: a temp file in the same folder, then rename; on Windows, rename failures caused by a busy file (`EPERM`, `EBUSY`, `EACCES`) are retried), messages from the caller are masked for credentials (`maskDiagText`), and options are read by `getOptReader`. Multiple processes writing the same state file at the same time are not handled (use a run lock in the caller).
+
+## Installation
+
+### Using npm(ES6 module):
+```alias
+npm i w-sysstate
+```
+
+#### Example
+> **Link:** [[dev source code](https://github.com/yuda-lyu/w-sysstate/blob/master/g.mjs)]
+```alias
+import fs from 'fs'
+import WSysstate from './src/WSysstate.mjs'
+
+
+let fd = './_sysstate' //執行完刪除
+fs.rmSync(fd, { recursive: true, force: true })
+
+//狀態紀錄器: 一輪為 begin → (update、error)* → end
+let ss = WSysstate(`${fd}/jobA`)
+ss.begin()
+ss.update({ fn: 'f1.csv' })
+ss.error(new Error('connect ftp://user:pass123@host/p failed')) //記錄本輪之錯誤(憑證遮罩後寫入)
+let s = ss.end()
+console.log('state', s.state, 'nFail', s.nFail, 'errMsg', s.errMsg)
+// state error nFail 1 errMsg connect ftp://***@host/p failed
+
+//逾時判定: 以狀態檔之time判斷
+let rs = WSysstate.judgeStale([WSysstate.readSysstate(ss.fp)], { staleMin: 10, now: Date.now() + 11 * 60000 })
+console.log('stale', rs[0].stale)
+// stale true
+
+//告警事項: 呼叫端每輪給出成立之事項, send回傳true代表寄送成功
+let al = WSysstate.WSysstateAlarm(`${fd}/alarm/state.json`)
+let r = await al.round([{ key: 'fail:jobA', title: 'jobA failed', detail: s.errMsg }], {
+    send: async({ toNotify, recovers }) => {
+        console.log('send', toNotify.map((v) => v.key), recovers.length)
+        // send [ 'fail:jobA' ] 0
+        return true
+    },
+})
+console.log('round', r.reason)
+// round sent
+
+fs.rmSync(fd, { recursive: true, force: true })
+
+
+//node g.mjs
+```
+
+## Usage
+- ES module: `import WSysstate from 'w-sysstate'`; the other parts are attached to the default export: `WSysstate.judgeStale`, `WSysstate.WSysstateAlarm`, `WSysstate.readSysstate`. They can also be imported directly: `import judgeStale from 'w-sysstate/src/judgeStale.mjs'`, `import WSysstateAlarm from 'w-sysstate/src/WSysstateAlarm.mjs'`, `import readSysstate from 'w-sysstate/src/readSysstate.mjs'`.
+- CommonJS: `const WSysstate = require('w-sysstate')` (`main` is `dist/w-sysstate.umd.js`).
+- There is no named export: `dist` is UMD, and mixing named and default exports would make the default import return an object instead of the function.
+
+## State recorder `WSysstate(fdState, opt)`
+
+A round is `begin` → (`update`, `error`)* → `end` (or `fail`, `skip`):
+
+```js
+import WSysstate from 'w-sysstate'
+
+let ss = WSysstate('./myJob/_logsState')
+ss.begin()
+for (let fn of files) {
+    ss.update({ fn }) //progress; extra fields are written at the top level, each write uses the fields given this time
+    try {
+        await proc(fn)
+    }
+    catch (err) {
+        ss.error(err) //record an error of this round (no write), other files go on
+    }
+}
+ss.end() //with errors: state 'error' (nFail + 1, errMsg is the summary); otherwise 'done' (nFail reset to 0)
+```
+
+Fields of the state file (default `state.json`):
+
+| Field | Description |
+|---|---|
+| `state` | `running`, `done`, `error`, or `opt.stateSkip` written by `skip` (default `skipped`) |
+| `time` | Time of the last write (default format: local ISO 8601 with offset, e.g. `2026-11-29T22:45:13+08:00`) |
+| `timeStart`, `timeEnd`, `durationMs` | Start, end and duration of the last round (`durationMs` is null for a round without `begin`) |
+| `nRun` | Number of finished rounds (`skip` is not counted) |
+| `nFail` | Consecutive failed rounds (reset to 0 by a successful round; kept by `update`, `begin` and `skip`) |
+| `nFailTotal`, `timeLastOk`, `timeLastErr` | Total failed rounds, time of the last success and failure |
+| `errMsg` | Error summary of the last failed round: the last `opt.nErrKeep` messages joined by `opt.errSep`, truncated to `opt.errMsgMaxLen` with `...`; cleared by a successful round, kept while running; credentials are masked |
+| `skipReason` | Reason of a skipped round (credentials masked) |
+| `history` | Summaries of the latest rounds when `opt.nHistory` > 0 (not written, and not carried over, when `opt.nHistory` is 0) |
+| others | Extra fields given by the caller at each write, written as given; the reserved fields above can not be overwritten (ignored when given) |
+
+Methods:
+
+| Method | Description |
+|---|---|
+| `begin(inp)` | Starts a round and writes `running`. If the previous state is still `running` (the previous round was killed, e.g. by a timeout), the previous round is counted as a failed round when `opt.detectInterrupted` is true (default) |
+| `update(inp)` | Writes progress (`running`) |
+| `error(msg)` | Records an error of this round (Error: its message; string as is; other values serialized; empty message: `error (no message)`), returns the number of errors of this round; does not write |
+| `end(inp)` | Ends a round |
+| `fail(errMsg, inp)` | Ends a round with one error (empty message: `round failed (no message)`) |
+| `skip(reason, inp)` | Marks the round as skipped (e.g. another process holds the lock); consecutive failures are kept |
+| `read()` | Reads the state (`{}` when missing or broken; counters normalized to non-negative integers) |
+| `getRound()` | `{ nErr, errMsgs, running }` of this round (messages already masked) |
+
+`begin`, `update`, `end`, `fail` and `skip` return the written state object.
+
+Options (`opt`; a given value of an unexpected type is treated as not given and the default is used; with `opt.debug: true` a warning without the given value is printed to `opt.funLog` or `console.warn`):
+
+| Option | Default | Description |
+|---|---|---|
+| `fn` | `'state.json'` | File name of the state file |
+| `nErrKeep` | `3` | Number of last error messages kept in a round (positive integer; numeric strings accepted) |
+| `errSep` | `'; '` | Separator of error messages |
+| `errMsgMaxLen` | `1000` | Max length of `errMsg` (positive integer) |
+| `nHistory` | `0` | Number of rounds kept in `history` (non-negative integer; 0: none) |
+| `detectInterrupted` | `true` | Count a previous round left as `running` as a failed round |
+| `stateSkip` | `'skipped'` | `state` written by `skip` |
+| `keepExtras` | `false` | Keep extra fields of the previous write |
+| `now` | current time | Clock function returning a Date or milliseconds (for tests); throws when it returns an invalid time |
+| `formatTime` | local ISO 8601 | Function converting a Date to the time string |
+| `retries` | `3` | Retries of rename on busy errors (`EPERM`, `EBUSY`, `EACCES`; non-negative integer) |
+| `pretty` | `false` | Indent the state file |
+| `onChange` | `null` | Called as `onChange(next, prev)` (copies) after each write; errors thrown by it are ignored |
+| `debug`, `funLog` | `false`, `null` | Warnings of unexpected options |
+
+## Staleness check `judgeStale(items, opt)`
+
+```js
+import WSysstate from 'w-sysstate'
+
+let rs = WSysstate.judgeStale(states, {
+    staleMin: (s) => kpPeriodMin[s.mod] * 3, //minutes; return null to skip an item
+    getGroup: (s) => s.mod, //items of a group are judged by the newest time
+    now: Date.now(),
+})
+//rs[i] is { ...states[i], staleMin, stale }
+```
+
+- An item is stale only when the elapsed time is greater than the threshold (equal is not stale); items with an invalid time, or whose group has no valid time, are not stale. `staleMin` is a function or one positive number for all items (numeric strings accepted); without it no item is judged.
+- `getTime(item)` customizes the time (default `item.time`; a Date, milliseconds or a parsable string). `now` is a Date, milliseconds or a function returning either (default: current time). Returns a new array and does not change the input; non-object items are returned as `{ value: item, staleMin, stale }`.
+
+## Alarm issues `WSysstateAlarm(fpState, opt)`
+
+```js
+import WSysstate from 'w-sysstate'
+
+let al = WSysstate.WSysstateAlarm('./monitor/_alarm/state.json', { nMissRecover: 2, retryMs: 10 * 60 * 1000 })
+if (al.isDue(60 * 1000)) { //evaluate at most once per minute
+    let issues = [{ key: 'fail:jobA', title: 'jobA failed 3 rounds', detail: errMsg }]
+    let r = await al.round(issues, {
+        send: toEmails.length > 0 ? async({ toNotify, recovers }) => sendMail(build(toNotify, recovers)) : null,
+        resolveReason: (key, item) => 'back to normal',
+    })
+    //r.reason: 'nothing', 'no-sender', 'retry-wait', 'send-failed', 'sent'
+}
+```
+
+- A new issue is queued for notification; a notified issue is not notified again; other fields of an issue are updated while it holds.
+- An issue recovers only after it does not hold for `nMissRecover` consecutive rounds (default 2): a notified one is queued as a recovery (reason from `resolveReason`, default `'recovered'`), a not yet notified one is removed silently.
+- When there are issues to notify or recoveries to send, `send` is called once (new issues and recoveries together); only a return value of `true` marks them as notified and clears the recoveries.
+- After a failed `send` (not `true`, or thrown), no retry within `retryMs` (default 10 minutes); throttling only applies after a failure. The state is written and the failure time recorded before sending (cleared on success), so if `send` hangs and the caller's timeout kills the process, the next round is throttled too.
+- `send` as `null` (or not a function; e.g. no recipients) keeps the issues waiting.
+- `issues` is required: when it is not an array, or any issue is not a plain object with a non-empty string `key`, `round` rejects and does not read or write the state file (a forgotten or broken `issues` would otherwise make active issues "recover"). The same key given twice: the last one wins.
+- `key` is an identifier and is stored as given (do not put credentials in it; masking could merge different issues). The other string fields of an issue (`title`, `detail`, ...), the recovery reason, and `err` returned by `round` are masked for credentials before being stored or returned; non-string fields are stored as given.
+- `isDue(minMs, now)` tells whether `minMs` (default 0) milliseconds have passed since the last evaluation.
+- Do not call `round` concurrently in one process (wait for the previous call to resolve).
+
+Options (`opt`; unexpected values use the default as above): `nMissRecover` (2), `retryMs` (600000), `nRecoverKeep` (200, max recoveries kept), `now` (clock function), `formatTime`, `retries` (3), `debug`, `funLog`. Options of `round(issues, opt)`: `now` (Date or milliseconds), `send`, `resolveReason`, `debug`, `funLog`.
+
+## Errors
+- Required arguments are checked first and an invalid one throws synchronously (or rejects for `round`) without writing: `fdState`, `fpState` and `fp` of `readSysstate(fp)` must be non-empty strings without NUL (`invalid fdState: must be a non-empty string`), `items` of `judgeStale` must be an array (`invalid items: must be an array`), `issues` of `round` must be an array of valid issues (`invalid issues: must be an array`, `invalid issues[i]: must be an object with a non-empty string key`). Messages do not contain the given values.
+- `opt` (and the `opt` of `round`) must be a plain object, `undefined` or `null`; anything else throws `invalid opt: must be an object` (rejects for `round`).
+- `inp` of the recorder methods must be a plain object, `undefined` or `null`; anything else throws `invalid inp: must be an object` without writing (and `fail` does not record its error).
+- A failed write throws (rejects for `round`): the target keeps its previous content and no temp file is left. Errors with a `code` are thrown as `Error('operation failed (code EPERM)')` with the `code` property (no paths in the message). After a failed `end`/`fail`, the errors of the round are kept, so `end` can be called again.
+- `readSysstate` and `read()` return `{}` for a missing or broken file.
+
+## Testing
+```alias
+npm test
+```

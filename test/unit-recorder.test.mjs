@@ -1,0 +1,325 @@
+//WSysstate(狀態紀錄器)之輪次生命週期、連續失敗輪數、錯誤摘要、中斷偵測、略過、附加欄位、歷程、憑證遮罩、輸入之檢測(規則帳本R-SS-01、R-SS-02、R-SS-07、R-SS-08)
+//資料夾一律於test/_tmp/recorder, 測完刪除; 寫檔原子之行為見unit-atomic.test.mjs
+import fs from 'fs'
+import path from 'path'
+import assert from 'assert'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import diagCases from 'wsemi/src/_diagCases.mjs'
+import WSysstate from '../src/WSysstate.mjs'
+import readSysstate from '../src/readSysstate.mjs'
+import judgeStale from '../src/judgeStale.mjs'
+import WSysstateAlarm from '../src/WSysstateAlarm.mjs'
+
+let T = path.resolve('./test/_tmp/recorder')
+let iso = (d) => d.toISOString()
+let t0 = Date.parse('2026-11-29T04:00:00Z')
+
+//mk, 建立紀錄器: 時鐘可調(ctx.ms), 時間格式為UTC之ISO以免依執行機器之時區
+let mk = (name, opt = {}) => {
+    let ctx = { ms: t0 }
+    ctx.ss = WSysstate(`${T}/${name}`, { now: () => ctx.ms, formatTime: iso, ...opt })
+    ctx.file = () => JSON.parse(fs.readFileSync(ctx.ss.fp, 'utf8'))
+    ctx.raw = () => fs.readFileSync(ctx.ss.fp)
+    return ctx
+}
+
+//revoked, 已撤銷之Proxy(讀取即拋錯之輸入)
+let revoked = () => {
+    let p = Proxy.revocable({}, {})
+    p.revoke()
+    return p.proxy
+}
+
+describe('WSysstate 狀態紀錄器', function() {
+
+    before(function() {
+        fs.rmSync(T, { recursive: true, force: true })
+    })
+    after(function() {
+        fs.rmSync(T, { recursive: true, force: true })
+    })
+
+    it('一輪之生命週期: begin寫running, update進度, 有錯誤之輪寫error並累加, 成功之輪寫done並歸零', function() {
+        let c = mk('life')
+        c.ss.begin({ who: 'w1' })
+        let s0 = c.file()
+        //R-SS-02: begin寫running與timeStart; 附加欄位置於頂層
+        assert.deepStrictEqual([s0.state, s0.time, s0.timeStart, s0.who], ['running', iso(new Date(t0)), iso(new Date(t0)), 'w1'])
+
+        c.ms += 1000
+        c.ss.update({ fn: 'f-a.csv', mode: 'add' })
+        let s1 = c.file()
+        //附加欄位每次寫入以本次所給者為準(keepExtras預設false)
+        assert.deepStrictEqual([s1.state, s1.fn, s1.mode, s1.who], ['running', 'f-a.csv', 'add', undefined])
+
+        assert.strictEqual(c.ss.error('m-one'), 1)
+        assert.strictEqual(c.ss.error(new Error('m-two')), 2)
+        assert.deepStrictEqual(c.ss.getRound(), { nErr: 2, errMsgs: ['m-one', 'm-two'], running: true })
+        c.ms += 4000
+        c.ss.end({ fnLast: 'f-z.csv' })
+        let s2 = c.file()
+        //有錯誤之輪: nFail加1、errMsg為本輪摘要、durationMs為本輪耗時
+        assert.deepStrictEqual(
+            [s2.state, s2.nRun, s2.nFail, s2.nFailTotal, s2.errMsg, s2.durationMs, s2.timeEnd, s2.timeLastErr, s2.fnLast, s2.fn],
+            ['error', 1, 1, 1, 'm-one; m-two', 5000, iso(new Date(t0 + 5000)), iso(new Date(t0 + 5000)), 'f-z.csv', undefined],
+        )
+        assert.deepStrictEqual(c.ss.getRound(), { nErr: 0, errMsgs: [], running: false })
+
+        c.ms += 60000
+        c.ss.begin()
+        let s3 = c.file()
+        //開始新一輪不清除上一輪之失敗紀錄
+        assert.deepStrictEqual([s3.state, s3.nFail, s3.errMsg, s3.nRun], ['running', 1, 'm-one; m-two', 1])
+        c.ms += 2000
+        c.ss.end()
+        let s4 = c.file()
+        //成功之輪: nFail歸零、errMsg清空
+        assert.deepStrictEqual([s4.state, s4.nRun, s4.nFail, s4.nFailTotal, s4.errMsg, s4.durationMs, s4.timeLastOk, s4.timeLastErr],
+            ['done', 2, 0, 1, '', 2000, iso(new Date(t0 + 67000)), iso(new Date(t0 + 5000))])
+    })
+
+    it('錯誤摘要只留最後nErrKeep則並截斷至errMsgMaxLen(補...); fail以一則錯誤結束, 空訊息用預設字樣; error之空訊息亦用預設字樣', function() {
+        let c = mk('errs', { nErrKeep: 2, errMsgMaxLen: 9, errSep: '|' })
+        c.ss.begin()
+        for (let s of ['a1', 'b22', 'c333']) {
+            c.ss.error(s)
+        }
+        c.ss.end()
+        //只留最後nErrKeep則, 以errSep連接
+        assert.strictEqual(c.file().errMsg, 'b22|c333')
+        c.ss.begin()
+        c.ss.error('0123456789abc')
+        c.ss.end()
+        //超過errMsgMaxLen截斷並補'...'(wsemi strTruncate)
+        assert.strictEqual(c.file().errMsg, '012345678...')
+        assert.strictEqual(c.file().nFail, 2)
+        c.ss.fail('abcdefghi') //恰為上限9字元: 不截斷
+        assert.strictEqual(c.file().errMsg, 'abcdefghi')
+
+        let d = mk('fail')
+        d.ss.begin()
+        d.ss.fail('', { k: 1 })
+        assert.deepStrictEqual([d.file().state, d.file().errMsg, d.file().k], ['error', 'round failed (no message)', 1])
+        d.ss.fail({ code: 7 })
+        //非字串之訊息序列化
+        assert.deepStrictEqual([d.file().errMsg, d.file().nFail], ['{"code":7}', 2])
+        d.ss.begin()
+        d.ss.error(undefined)
+        d.ss.error('')
+        d.ss.error(revoked()) //讀取即拋錯之值: 不拋錯, 取不到訊息即用預設字樣
+        d.ss.end()
+        //state為error者errMsg不為空: 空訊息之error以預設字樣記錄
+        assert.deepStrictEqual([d.file().state, d.file().errMsg], ['error', 'error (no message); error (no message); error (no message)'])
+    })
+
+    it('保留欄位不得由inp覆寫; keepExtras為true時沿用前次之附加欄位', function() {
+        let c = mk('reserved')
+        c.ss.begin({ state: 'done', nFail: 99, errMsg: 'x', history: 5, who: 'w2' })
+        let s = c.file()
+        //R-SS-01: 保留欄位忽略; 初次寫入時計數與摘要一律帶出(0與空字串)
+        assert.deepStrictEqual([s.state, s.nFail, s.nRun, s.nFailTotal, s.errMsg, s.history, s.who], ['running', 0, 0, 0, '', undefined, 'w2'])
+
+        let k = mk('keep', { keepExtras: true })
+        k.ss.begin({ a: 1 })
+        k.ss.update({ b: 2 })
+        k.ss.end({ c: 3 })
+        let sk = k.file()
+        assert.deepStrictEqual([sk.a, sk.b, sk.c], [1, 2, 3])
+    })
+
+    it('前次狀態仍為running(前一輪未結束即被終止)者, begin時計為失敗之一輪; detectInterrupted為false則不計', function() {
+        let c = mk('intr')
+        c.ss.begin()
+        c.ms += 10000
+        let c2 = WSysstate(`${T}/intr`, { now: () => c.ms, formatTime: iso })
+        c2.begin()
+        let s = c.file()
+        //R-SS-02: 前一輪計為失敗(nRun、nFail、nFailTotal各加1), timeLastErr為前次最後寫入時間
+        assert.deepStrictEqual([s.state, s.nRun, s.nFail, s.nFailTotal, s.timeLastErr], ['running', 1, 1, 1, iso(new Date(t0))])
+        assert.ok(s.errMsg.includes('interrupted'), s.errMsg)
+
+        let d = mk('intr-off', { detectInterrupted: false })
+        d.ss.begin()
+        WSysstate(`${T}/intr-off`, { now: () => d.ms, formatTime: iso, detectInterrupted: false }).begin()
+        assert.deepStrictEqual([d.file().nRun, d.file().nFail], [0, 0])
+    })
+
+    it('skip寫略過之state與理由, 連續失敗輪數沿用、不計入nRun; stateSkip可改', function() {
+        let c = mk('skip')
+        c.ss.begin()
+        c.ss.fail('e1')
+        c.ss.skip('locked by other-job', { holder: 'h1' })
+        let s = c.file()
+        assert.deepStrictEqual([s.state, s.skipReason, s.nFail, s.nRun, s.errMsg, s.holder], ['skipped', 'locked by other-job', 1, 1, 'e1', 'h1'])
+        let d = mk('skip-done', { stateSkip: 'done' })
+        d.ss.skip('x')
+        assert.strictEqual(d.file().state, 'done')
+        d.ss.skip()
+        //理由未給為空字串
+        assert.strictEqual(d.file().skipReason, '')
+    })
+
+    it('前次狀態檔損毀、為陣列或計數非非負整數時自0起算; read回整理後之值', function() {
+        let c = mk('corrupt')
+        for (let [txt, why] of [['{bad', '損毀'], ['[1,2]', '陣列'], ['{"nFail":-3,"nRun":1.5,"errMsg":5}', '計數無效']]) {
+            fs.mkdirSync(path.dirname(c.ss.fp), { recursive: true })
+            fs.writeFileSync(c.ss.fp, txt)
+            if (why === '計數無效') {
+                assert.deepStrictEqual(c.ss.read(), { nFail: 0, nRun: 0, errMsg: '' })
+                assert.deepStrictEqual(readSysstate(c.ss.fp), { nFail: 0, nRun: 0, errMsg: '' }, 'readSysstate同一整理')
+            }
+            c.ss.begin()
+            c.ss.fail(`m-${why}`)
+            assert.deepStrictEqual([c.file().nFail, c.file().nRun, c.file().errMsg], [1, 1, `m-${why}`], why)
+        }
+        assert.deepStrictEqual(WSysstate(`${T}/nonexist`).read(), {})
+        assert.deepStrictEqual(readSysstate(`${T}/nonexist/state.json`), {}, '不存在回{}')
+    })
+
+    it('nHistory保留最近幾輪之摘要; nHistory為0時不寫亦不沿用history', function() {
+        let c = mk('hist', { nHistory: 2 })
+        for (let i = 0; i < 3; i++) {
+            c.ss.begin()
+            c.ms += 1000 * (i + 1)
+            if (i === 1) {
+                c.ss.error(`e${i}`)
+            }
+            c.ss.end()
+        }
+        let h = c.file().history
+        assert.deepStrictEqual(h.map((v) => [v.state, v.durationMs, v.errMsg]), [['error', 2000, 'e1'], ['done', 3000, '']])
+        assert.strictEqual(mk('nohist').ss.begin().history, undefined)
+        //同一資料夾改以nHistory為0寫入: 不沿用前次之history(README: history為nHistory>0時之摘要)
+        let c0 = WSysstate(`${T}/hist`, { now: () => c.ms, formatTime: iso })
+        assert.strictEqual(c0.begin().history, undefined)
+        assert.strictEqual(c.file().history, undefined)
+    })
+
+    it('onChange於每次寫入後以(next, prev)呼叫, 其拋錯忽略', function() {
+        let calls = []
+        let c = mk('onchange', {
+            onChange: (n, p) => {
+                calls.push([n.state, p.state])
+                throw new Error('ignored')
+            }
+        })
+        c.ss.begin()
+        c.ss.end()
+        assert.deepStrictEqual(calls, [['running', undefined], ['done', 'running']])
+    })
+
+    it('預設匯出掛有readSysstate、judgeStale、WSysstateAlarm(只有預設匯出, dist為UMD)', async function() {
+        assert.deepStrictEqual([WSysstate.readSysstate === readSysstate, WSysstate.judgeStale === judgeStale, WSysstate.WSysstateAlarm === WSysstateAlarm], [true, true, true])
+        let m = await import('../src/WSysstate.mjs')
+        assert.deepStrictEqual(Object.keys(m), ['default'], '無具名匯出')
+    })
+
+    it('預設時間格式為本地時間之ISO 8601含時區位移; opt.now回傳無效即拋錯', function() {
+        let ms = Date.parse('2026-11-29T04:05:06.789Z')
+        let ss = WSysstate(`${T}/fmt`, { now: () => new Date(ms) })
+        let s = ss.begin()
+        assert.ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/.test(s.time), s.time)
+        assert.strictEqual(Date.parse(s.time), Math.floor(ms / 1000) * 1000)
+        //opt.now為函數而回傳無效: 使用時拋錯
+        assert.throws(() => WSysstate(`${T}/badnow`, { now: () => 'xx' }).begin(), /^Error: invalid opt\.now: must return a valid Date or milliseconds$/)
+        assert.strictEqual(fs.existsSync(`${T}/badnow`), false, '拋錯先於寫檔')
+    })
+
+    it('憑證遮罩(D3): error、fail、skip之訊息寫入前遮憑證, 檔內與getRound皆不含密碼; history[].errMsg同', function() {
+        let c = mk('mask', { nHistory: 3 })
+        c.ss.begin()
+        c.ss.error(new Error('connect ftp://user9:Pw9secret@host9/p failed'))
+        //getRound之errMsgs已遮
+        assert.deepStrictEqual(c.ss.getRound().errMsgs, ['connect ftp://***@host9/p failed'])
+        c.ss.end()
+        let raw = c.raw().toString('utf8')
+        //R-SS-07: scheme://帳:密@主機 寫入後檔內無密碼
+        assert.ok(!raw.includes('Pw9secret'), '檔內不含密碼')
+        assert.strictEqual(c.file().errMsg, 'connect ftp://***@host9/p failed')
+        assert.strictEqual(c.file().history[0].errMsg, 'connect ftp://***@host9/p failed')
+
+        c.ss.skip('lock held by sftp://a2:Sk2secret@h2')
+        assert.strictEqual(c.file().skipReason, 'lock held by sftp://***@h2')
+        c.ss.begin()
+        c.ss.fail({ msg: 'login password=Pf3secret' })
+        assert.ok(!c.raw().toString('utf8').includes('Pf3secret'), 'fail之非字串訊息序列化後亦遮')
+
+        //D5: wsemi共用語料之接線案T07(Bearer、token=、"password":、authorization: Basic)經本套件之error與skip寫出
+        let t07 = diagCases.cases.find((v) => v.id === 'T07')
+        let ctx = diagCases.mkCtx({})
+        let src = 'h Bearer abc.def t token=xyz123 j {"password":"qq"} a authorization: Basic dXNlcjpwdw=='
+        assert.strictEqual(t07.make(ctx), src, '語料T07之輸入未變')
+        let exp = 'h Bearer *** t token=*** j {"password":"***"} a authorization: ***'
+        c.ss.begin()
+        c.ss.error(src)
+        c.ss.end()
+        assert.strictEqual(c.file().errMsg, exp)
+        assert.strictEqual(t07.expect.check(c.file().errMsg), true)
+        c.ss.skip(src)
+        assert.strictEqual(c.file().skipReason, exp)
+    })
+
+    it('一般參數無效即同步拋錯(K2、P4): fdState、inp; inp無效時不寫檔、fail不記錄錯誤; readSysstate之fp無效拋錯(不當成不存在)', function() {
+        for (let v of [undefined, '', null, 5, {}, ['a'], 'a\0b', revoked()]) {
+            assert.throws(() => WSysstate(v), /^Error: invalid fdState: must (be a non-empty string|not contain a NUL character)$/)
+        }
+        let c = mk('inp')
+        c.ss.begin({ a: 1 })
+        let before = c.raw()
+        for (let v of [5, 'x', ['a'], true, new Date(), revoked()]) {
+            for (let f of [() => c.ss.begin(v), () => c.ss.update(v), () => c.ss.end(v), () => c.ss.skip('r', v), () => c.ss.fail('e-inp', v)]) {
+                assert.throws(f, /^Error: invalid inp: must be an object$/)
+            }
+        }
+        //無效時狀態檔位元組不變(V17), 本輪未記錄錯誤
+        assert.ok(c.raw().equals(before), '狀態檔不變')
+        assert.deepStrictEqual(c.ss.getRound(), { nErr: 0, errMsgs: [], running: true })
+        //null、undefined視為未給
+        c.ss.update(null)
+        c.ss.end(undefined)
+        assert.strictEqual(c.file().state, 'done')
+
+        for (let v of [undefined, '', null, 5, {}, 'a\0b', revoked()]) {
+            assert.throws(() => readSysstate(v), /^Error: invalid fp: must (be a non-empty string|not contain a NUL character)$/)
+        }
+    })
+
+    it('opt本身非一般物件即無效(V4); opt各鍵非預期者改用預設(K3), opt.debug為true時警告不含傳入之值', function() {
+        for (let v of [5, 'x', ['a'], true, new Date(), revoked()]) {
+            assert.throws(() => WSysstate(`${T}/v4`, v), /^Error: invalid opt: must be an object$/)
+        }
+        assert.strictEqual(fs.existsSync(`${T}/v4`), false)
+        //undefined、null視為未給
+        assert.strictEqual(WSysstate(`${T}/v4n`, null).fp, path.join(`${T}/v4n`, 'state.json'))
+
+        //各鍵非預期: fn、nErrKeep、errSep、errMsgMaxLen、nHistory、detectInterrupted、stateSkip、keepExtras、pretty皆改用預設
+        getOptReader.resetWarned()
+        let logs = []
+        let bad = { fn: 5, nErrKeep: 'x9', errSep: 7, errMsgMaxLen: -1, nHistory: 1.5, detectInterrupted: 'n', stateSkip: '', keepExtras: 'y', pretty: 1, onChange: 'z' }
+        let c = mk('k3', { ...bad, debug: true, funLog: (msg) => logs.push(msg) })
+        assert.strictEqual(path.basename(c.ss.fp), 'state.json')
+        c.ss.begin({ a: 1 })
+        for (let i = 0; i < 4; i++) {
+            c.ss.error(`e${i}`)
+        }
+        c.ss.end()
+        let s = c.file()
+        //nErrKeep預設3、errSep預設'; '、nHistory預設0、pretty預設false(單行)
+        assert.deepStrictEqual([s.errMsg, s.history, s.a], ['e1; e2; e3', undefined, undefined])
+        assert.ok(!c.raw().toString('utf8').includes('\n'), 'pretty預設false')
+        c.ss.skip('r')
+        assert.strictEqual(c.file().state, 'skipped', 'stateSkip預設')
+        //debug警告: 每鍵一則, 只含鍵名、種類與預設(不含傳入之值)
+        assert.deepStrictEqual(logs.map((m) => m.replace(/:.*/, '')), Object.keys(bad).map((k) => `[w-sysstate WSysstate] invalid opt.${k}`))
+        assert.ok(logs.every((m) => !m.includes('x9')), '警告不含傳入之值')
+        //數字字串轉換後使用(K4、K7)
+        let n = mk('k3s', { nErrKeep: '2', errMsgMaxLen: ' 5 ' })
+        n.ss.begin()
+        n.ss.error('aaa')
+        n.ss.error('bbbbbb')
+        n.ss.error('cc')
+        n.ss.end()
+        assert.strictEqual(n.file().errMsg, 'bbbbb...')
+    })
+
+})
