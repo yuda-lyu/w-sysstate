@@ -1,9 +1,9 @@
 {
   "name": "w-sysstate",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "main": "dist/w-sysstate.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.91"
+    "wsemi": "^1.9.92"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.33"
