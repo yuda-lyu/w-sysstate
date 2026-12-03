@@ -13,7 +13,7 @@ import { chkPath, readJson, normState } from './_util.mjs'
  * @example
  * need test in nodejs.
  *
- * import { readSysstate } from 'w-sysstate'
+ * import readSysstate from 'w-sysstate/src/readSysstate.mjs' //或 import WSysstate from 'w-sysstate' 後用 WSysstate.readSysstate
  *
  * let s = readSysstate('./myJob/_logsState/state.json')
  * console.log(s.state, s.nFail)

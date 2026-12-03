@@ -9,3 +9,9 @@
 3. **原型之 `round(undefined)` 誤報**:把非陣列當成「本輪無事項」,已通知之事項連兩輪即被判恢復而寄出;無效事項(缺 key)逐筆略過亦同形.一般參數無效一律 reject,且檢測先於讀寫狀態檔(以狀態檔位元組不變斷言).
 4. **Core 注入**:對外函數固定內建 fs,測試以 `WSysstateCore`／`WSysstateAlarmCore` 注入 fs(只替換 `renameSync`,其餘委派內建 fs),wsemi 之 `fsWriteTextAtomicCore` 照真實路徑執行;`retries` 各值以 `renameSync` 之呼叫次數斷言(事件計數,不以時間).
 5. **變異之鏡像根**:鏡像根只複製 `src`、`test`、`package.json` 與 wsemi 之 `package.json`、`src`(供植入 wsemi 之變異),其餘相依由鏡像根向上解析至本庫之 `node_modules`,不需目錄連結;全部單元測試依序跑一次約 9 秒(`retries` 案之同步等待占約 7 秒).
+
+## 二、恢復通知保留事項之欄位(2026-12-03,Gitea #276)
+
+1. **把內部物件交給呼叫端回呼之後,不要再整包複製它**:`resolveReason(key, item)` 收到事項本身;原本其後只讀 `title`,改為整包展開後,回呼於 `item` 上新增之字串即未經遮罩寫入狀態檔並交給 `send`,放入 BigInt 更使寫檔拋錯、事項永遠移不出去.擴大「複製哪些欄位」時,先查該物件在複製前交給過誰,改在交出之前取快照.
+2. **同一事項在 `toNotify` 與恢復通知之型別可能不同**:本輪成立者之 `toNotify` 直接取呼叫端之值(`Date` 仍是 `Date`),恢復通知取自狀態檔(`Date` 為字串).測試恢復通知之欄位時放一個非 JSON 型別之值,並斷言回傳之記憶體物件(經 `send` 之 JSON 複製後看不出差別).
+3. **重建 dist 前先驗可重現**:改碼前把 `src`、`toolg`、`package.json`、`babel.config.js` 複製到暫存鏡像跑 `toolg/gDistRollup.mjs`,產物與版控之 `dist` 逐位相同,其後 dist 之差異即只來自本次改動.

@@ -144,6 +144,10 @@ function WSysstateAlarmCore(fpState, opt, fs) {
             if (!isestr(a.notifiedAt)) {
                 continue //未曾通知者靜默移除
             }
+            //恢復通知保留事項之欄位, 去內部計數nMiss; 須於呼叫resolveReason之前深複製: 回呼收到事項本身, 其於item上之增改未經遮罩, 亦可能無法序列化而使寫檔失敗, 不得帶入(a取自狀態檔之JSON值, 複製無損)
+            let fields = JSON.parse(JSON.stringify(a))
+            delete fields.key
+            delete fields.nMiss
             let reason = RECOVERED
             try {
                 reason = maskText(resolveReason(key, a))
@@ -152,7 +156,8 @@ function WSysstateAlarmCore(fpState, opt, fs) {
             if (reason === '') {
                 reason = RECOVERED
             }
-            pendingRecover.push({ key, title: a.title, reason, at: sNow })
+            //key、reason、at以恢復之值為準(事項自有之同名欄位不得蓋過); title之取值時點在resolveReason之後, 同1.0.7
+            pendingRecover.push({ key, ...fields, title: a.title, reason, at: sNow })
         }
         pendingRecover = pendingRecover.slice(-nRecoverKeep)
 

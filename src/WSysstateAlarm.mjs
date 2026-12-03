@@ -5,8 +5,9 @@ import WSysstateAlarmCore from './WSysstateAlarmCore.mjs'
 /**
  * 告警事項之狀態機: 由呼叫端每輪給出「目前成立之事項」, 本函數負責去重、恢復判定、通知之時機與重試節流, 狀態存於一個json檔
  *
- * - 新事項列入待通知; 已通知者不重複通知; 成立期間事項之其他欄位隨本輪更新
+ * - 新事項列入待通知; 已通知者不重複通知; 成立期間事項之其他欄位隨本輪更新; since(首次成立時間)、notifiedAt(通知時間)、nMiss(連續不成立次數)由本套件維護, 事項自有之同名欄位以本套件之值取代
  * - 事項連續opt.nMissRecover次評估皆不成立才算恢復(避免讀檔偶發失敗造成誤報恢復又再告警); 已通知者列入待寄之恢復通知, 未通知者靜默移除
+ * - 恢復通知為{ key, ...事項之欄位, reason, at }: 欄位為事項保存於狀態檔之值(title、detail等呼叫端欄位, 與since、notifiedAt; JSON值, 故Date為字串), 不含內部計數nMiss; reason為恢復理由、at為恢復時間, 事項自有之同名欄位以恢復之值為準; resolveReason於item上之增改不帶入(title除外: 於呼叫後讀取, 且不再遮憑證);未寄出者連同欄位保存於狀態檔(至多opt.nRecoverKeep則); 1.0.7(含)以前留下之待寄恢復只有key、title、reason、at
  * - 有待通知或待寄之恢復時呼叫send一次(新增與恢復合併); send回傳true才標記已通知並清空待寄之恢復
  * - send失敗(回傳非true或拋錯)後opt.retryMs內不再嘗試; 寄送前先寫入狀態並記失敗時間(成功才清除), send卡住而被呼叫端之時限結束時, 下一輪亦依失敗時間節流, 不致每輪卡住
  * - 寄送之內容格式(標題、收件人)由呼叫端於send內決定; 無法寄送(如未設收件人)時呼叫端傳send為null, 事項保留待通知
@@ -32,7 +33,7 @@ import WSysstateAlarmCore from './WSysstateAlarmCore.mjs'
  * @example
  * need test in nodejs.
  *
- * import { WSysstateAlarm } from 'w-sysstate'
+ * import WSysstateAlarm from 'w-sysstate/src/WSysstateAlarm.mjs' //或 import WSysstate from 'w-sysstate' 後用 WSysstate.WSysstateAlarm
  *
  * let al = WSysstateAlarm('./monitor/_alarm/state.json', { nMissRecover: 2, retryMs: 10 * 60 * 1000 })
  * if (al.isDue(60 * 1000)) {

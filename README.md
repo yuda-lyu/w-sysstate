@@ -175,8 +175,9 @@ if (al.isDue(60 * 1000)) { //evaluate at most once per minute
 }
 ```
 
-- A new issue is queued for notification; a notified issue is not notified again; other fields of an issue are updated while it holds.
+- A new issue is queued for notification; a notified issue is not notified again; other fields of an issue are updated while it holds. `since` (when it first held), `notifiedAt` (when it was notified) and `nMiss` (consecutive rounds it did not hold) are maintained by this package and replace fields of an issue with these names.
 - An issue recovers only after it does not hold for `nMissRecover` consecutive rounds (default 2): a notified one is queued as a recovery (reason from `resolveReason`, default `'recovered'`), a not yet notified one is removed silently.
+- A recovery is `{ key, ...fields of the issue, reason, at }`: the fields as stored in the state file (`title`, `detail` and your own fields, plus `since` and `notifiedAt`; JSON values, so a `Date` is a string), without the internal counter `nMiss`. `reason` is the recovery reason and `at` the recovery time; they replace fields of the issue with the same names. Changes `resolveReason` makes to `item` are not carried into the recovery, except `title`, which is read after the call and not masked again. Recoveries not yet sent are kept in the state file with these fields (at most `nRecoverKeep`). Recoveries queued by 1.0.7 or earlier have only `key`, `title`, `reason` and `at`.
 - When there are issues to notify or recoveries to send, `send` is called once (new issues and recoveries together); only a return value of `true` marks them as notified and clears the recoveries.
 - After a failed `send` (not `true`, or thrown), no retry within `retryMs` (default 10 minutes); throttling only applies after a failure. The state is written and the failure time recorded before sending (cleared on success), so if `send` hangs and the caller's timeout kills the process, the next round is throttled too.
 - `send` as `null` (or not a function; e.g. no recipients) keeps the issues waiting.

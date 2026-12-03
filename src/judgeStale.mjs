@@ -29,7 +29,7 @@ let isPosNum = (v) => isenum(v, { gt: 0 })
  * @throws {Error} items非陣列時throw Error('invalid items: must be an array'); opt非一般物件時throw Error('invalid opt: must be an object'); opt.now為函數而回傳無效時throw Error('invalid opt.now: must return a valid Date or milliseconds')
  * @example
  *
- * import { judgeStale } from 'w-sysstate'
+ * import judgeStale from 'w-sysstate/src/judgeStale.mjs' //或 import WSysstate from 'w-sysstate' 後用 WSysstate.judgeStale
  *
  * let now = Date.parse('2026-11-29T04:00:00Z')
  * let rs = judgeStale([

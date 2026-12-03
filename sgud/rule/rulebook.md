@@ -45,7 +45,11 @@
 
 - 已通知者不重複通知;連續 `nMissRecover` 次不成立才恢復,未通知者靜默移除;只在寄送失敗後依 `retryMs` 節流;寄送前先記失敗時間、成功才清除;`send` 為 null(或非函數)時保留待通知;`resolveReason` 回空字串或拋錯時理由為 `recovered`.
 - `issues` 非陣列或任一事項無效即 reject,不讀寫狀態檔(原型把非陣列當成「本輪無事項」,漏傳兩輪即誤報已恢復).
-- 驗證:`test/unit-alarm.test.mjs`.
+- 恢復通知為 `{ key, ...事項之欄位, reason, at }`:保留事項保存於狀態檔之欄位(含 `since`、`notifiedAt` 與呼叫端欄位;不含內部計數 `nMiss`),`key`、`reason`、`at` 以恢復之值為準;未寄出者連同欄位保存,至多 `nRecoverKeep` 則;舊版留下之待寄恢復原樣寄出.需求出處:使用端,Gitea #276(使用端要列開始時間與異常期間;1.0.7 以前只保留 `key`、`title`、`reason`、`at`).
+- 事項欄位須於呼叫 `resolveReason` **之前**深複製:回呼收到事項本身,其增改未經遮罩(R-SS-07),且不可序列化之值(如 BigInt)使寫檔拋錯、其後每輪皆敗.`title` 例外,取值時點在呼叫之後(沿用 1.0.7;回呼改寫之 `title` 不再遮,同 1.0.7).
+- `toNotify` 為 `{ key, ...事項之欄位 }`,含 `nMiss`(未改;與恢復通知之差:恢復通知無 `nMiss`、多 `reason`、`at`,且欄位一律為 JSON 值).
+- 站點全集(盤點:Grep `pendingRecover\.push` 於 `src/`):`WSysstateAlarmCore.mjs` 之 `round`(1 處).
+- 驗證:`test/unit-alarm.test.mjs`〈同一事項只通知一次〉〈恢復通知保留事項之欄位〉〈resolveReason於item上之增改〉〈升版前留下之狀態〉〈待寄之恢復只保留最近nRecoverKeep則〉〈事項缺title或title為空字串〉〈恢復待寄時同一事項又成立〉〈憑證遮罩〉.
 
 ## R-SS-06:判斷、opt 讀取、訊息、截斷、讀寫檔一律用 wsemi,不自寫等價實作
 
