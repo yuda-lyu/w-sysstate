@@ -32,7 +32,7 @@ import WSysstateAlarm from './WSysstateAlarm.mjs'
  * @param {String} [opt.stateSkip='skipped'] 輸入skip所寫之state非空字串, 預設'skipped'
  * @param {Boolean} [opt.keepExtras=false] 輸入是否沿用前次之附加欄位布林值(預設每次寫入以本次所給者為準), 預設false
  * @param {Function} [opt.now=null] 輸入時鐘函數(回傳Date或毫秒數, 回傳無效時拋錯), 供測試, 預設null代表目前時間
- * @param {Function} [opt.formatTime] 輸入時間轉字串函數(傳入Date), 預設本地時間之ISO 8601含時區位移(如'2026-11-29T22:45:13+08:00')
+ * @param {Function} [opt.formatTime] 輸入時間轉字串函數(傳入Date之副本, 改寫之不影響durationMs), 預設本地時間之ISO 8601含時區位移(如'2026-11-29T22:45:13+08:00')
  * @param {Number} [opt.retries=3] 輸入寫檔之改名遇占用類錯誤(EPERM、EBUSY、EACCES)之重試次數非負整數(數字字串亦可), 預設3
  * @param {Boolean} [opt.pretty=false] 輸入狀態檔是否縮排布林值, 預設false
  * @param {Function} [opt.onChange=null] 輸入每次寫入後之回調(next, prev), 兩者皆為副本, 其拋錯忽略, 預設null

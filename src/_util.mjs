@@ -17,12 +17,14 @@ import fsWriteTextAtomicCore from 'wsemi/src/fsWriteTextAtomicCore.mjs'
 let pad = (n, k = 2) => String(n).padStart(k, '0')
 
 
-//formatTimeDef, 預設之時間字串: 本地時間之ISO 8601(至秒, 含時區位移), 例如'2026-11-29T22:45:13+08:00'; wsemi之now2str只取現在時間、genClockTZ須給時區, 皆不收Date, 故於此自寫
+//formatTimeDef, 預設之時間字串: 本地時間之ISO 8601(至秒, 含時區位移, 年份0000~9999補零至四位), 例如'2026-11-29T22:45:13+08:00'
+//wsemi(1.9.97)無「指定之Date轉本地ISO 8601」之函數: now2str、nowms2str只取現在時間, genClockTZ只取指定時區之現在時間, timems2time、timemsTZ2time只截取所給之字串; dayjs之format把位移捨入至15分(歷史之地方平時會寫成另一時刻), 故自寫(規則帳本R-SS-06)
 let formatTimeDef = (d) => {
     let off = -d.getTimezoneOffset()
     let sign = off >= 0 ? '+' : '-'
     let a = Math.abs(off)
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${sign}${pad(Math.floor(a / 60))}:${pad(a % 60)}`
+    let y = d.getFullYear()
+    return `${y >= 0 ? pad(y, 4) : y}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${sign}${pad(Math.floor(a / 60))}:${pad(a % 60)}`
 }
 
 
@@ -90,12 +92,16 @@ let maskErr = (err) => {
 }
 
 
-//isTimeVal, 時間值: 有效之Date或有效數字(毫秒, 數字字串亦可)
+//isDateMs, 毫秒數是否在Date可表示之範圍(±8.64e15; 超出或非有限數者new Date為無效日期)
+let isDateMs = (ms) => !Number.isNaN(new Date(ms).getTime())
+
+
+//isTimeVal, 時間值: 有效之Date, 或在Date可表示範圍內之有效數字(毫秒, 數字字串亦可)
 let isTimeVal = (v) => {
     if (v instanceof Date) {
         return !Number.isNaN(v.getTime())
     }
-    return isenum(v)
+    return isenum(v) && isDateMs(Number(v))
 }
 
 
@@ -109,7 +115,7 @@ let toMs = (v) => {
         return v.getTime()
     }
     if (typeof v === 'number') {
-        return Number.isFinite(v) ? v : NaN
+        return isDateMs(v) ? v : NaN
     }
     if (typeof v === 'string' && v !== '') {
         return Date.parse(v)

@@ -25,7 +25,7 @@ let isPosNum = (v) => isenum(v, { gt: 0 })
  * @param {Date|Number|Function} [opt.now] 輸入現在時間(Date、毫秒數或回傳其一之函數; 函數回傳無效時拋錯), 預設目前時間
  * @param {Boolean} [opt.debug=false] 輸入是否於opt之鍵非預期而改用預設時輸出警告布林值, 須恰為true才生效, 預設false
  * @param {Function} [opt.funLog=null] 輸入警告輸出函數(msg, { fn, reason, key }), 僅opt.debug為true時讀取, 預設null
- * @returns {Array} 回傳新陣列, 各項為 { ...item, staleMin, stale }; 門檻超過(大於, 不含等於)才為逾時, 時間無效或群組內無有效時間者stale為false
+ * @returns {Array} 回傳新陣列, 各項為 { ...item, staleMin, stale }; 門檻超過(大於, 不含等於)才為逾時; 時間無效(含超出Date範圍之毫秒數)之項不參與群組最新時間之選取, 群組(未分組者即該項)無有效時間者stale為false
  * @throws {Error} items非陣列時throw Error('invalid items: must be an array'); opt非一般物件時throw Error('invalid opt: must be an object'); opt.now為函數而回傳無效時throw Error('invalid opt.now: must return a valid Date or milliseconds')
  * @example
  *

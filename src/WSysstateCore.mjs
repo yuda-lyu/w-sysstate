@@ -120,7 +120,7 @@ function WSysstateCore(fdState, opt, fs) {
         let ex = pickExtras(chkInp(inp))
         let prev = read()
         let d = clock()
-        let sNow = fmt(d)
+        let sNow = fmt(new Date(d.getTime())) //傳副本: d其後仍用(msStart), 呼叫端之formatTime改寫不得影響(R-SS-12)
         let base = carry(prev)
         if (detectInterrupted && prev.state === 'running') {
             base.nRun = (prev.nRun || 0) + 1
@@ -159,7 +159,7 @@ function WSysstateCore(fdState, opt, fs) {
     let finish = (ex) => {
         let prev = read()
         let d = clock()
-        let sNow = fmt(d)
+        let sNow = fmt(new Date(d.getTime())) //傳副本: d其後仍用(durationMs)
         let bErr = nErr > 0
         let errMsg = bErr ? strTruncate(errs.join(errSep), errMsgMaxLen) : ''
         let durationMs = msStart !== null ? Math.max(0, d.getTime() - msStart) : null

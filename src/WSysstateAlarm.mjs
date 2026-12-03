@@ -22,7 +22,7 @@ import WSysstateAlarmCore from './WSysstateAlarmCore.mjs'
  * @param {Number} [opt.retryMs=600000] 輸入send失敗後幾毫秒內不再嘗試非負整數(數字字串亦可), 預設600000
  * @param {Number} [opt.nRecoverKeep=200] 輸入待寄之恢復通知最多保留幾則正整數(數字字串亦可), 預設200
  * @param {Function} [opt.now=null] 輸入時鐘函數(回傳Date或毫秒數, 回傳無效時拋錯), 預設null代表目前時間; round之now優先
- * @param {Function} [opt.formatTime] 輸入時間轉字串函數(傳入Date), 預設本地時間之ISO 8601含時區位移
+ * @param {Function} [opt.formatTime] 輸入時間轉字串函數(傳入Date之副本, 改寫之不影響寄送節流), 預設本地時間之ISO 8601含時區位移
  * @param {Number} [opt.retries=3] 輸入寫檔之改名遇占用類錯誤之重試次數非負整數(數字字串亦可), 預設3
  * @param {Boolean} [opt.debug=false] 輸入是否於opt之鍵(及isDue之參數)非預期而改用預設時輸出警告布林值, 須恰為true才生效, 警告不含傳入之值, 預設false
  * @param {Function} [opt.funLog=null] 輸入警告輸出函數(msg, { fn, reason, key }), 僅opt.debug為true時讀取, 預設null

@@ -15,6 +15,7 @@
 | R-SS-09 | 對外函數固定內建 fs,注入 fs 只在 Core | `test/unit-atomic.test.mjs` |
 | R-SS-10 | 只有預設匯出;建置與標準檔依 dspec | `test/unit-recorder.test.mjs`〈預設匯出〉 |
 | R-SS-11 | 以呼叫端給之任意字串為鍵之物件不含原型 | `test/unit-alarm.test.mjs`、`test/unit-judgeStale.test.mjs` |
+| R-SS-12 | 預設時間字串與時間值之範圍 | `test/unit-time.test.mjs`、`test/unit-recorder.test.mjs` |
 
 ## R-SS-01:狀態檔之保留欄位由套件維護,呼叫端不得覆寫
 
@@ -39,7 +40,7 @@
 
 ## R-SS-04:逾時判定以群組內最新時間、超過才算
 
-- 門檻(分鐘)為函數或同一正數(數字字串亦可);超過(不含等於)才算;時間無效或群組內無有效時間者不判.
+- 門檻(分鐘)為函數或同一正數(數字字串亦可);超過(不含等於)才算;時間無效之項不參與群組最新時間之選取,群組(未分組者即該項)無任何有效時間者不判.
 - 驗證:`test/unit-judgeStale.test.mjs`.
 
 ## R-SS-05:告警事項之去重、恢復與重試節流
@@ -55,7 +56,9 @@
 ## R-SS-06:判斷、opt 讀取、訊息、截斷、讀寫檔一律用 wsemi,不自寫等價實作
 
 - 用 `isestr`、`isobj`、`isfun`、`iseint`、`isenum`、`getOptReader`、`getErrorMessage`、`strTruncate`、`maskDiagText`、`maskDiagErr`、`fsReadTextCore`、`fsWriteTextAtomicCore`(皆以 `wsemi/src/<名>.mjs` 深層匯入;不用底線開頭之內部模組).
-- 自寫而保留者:`formatTimeDef`(wsemi 之 `now2str` 只取現在、`genClockTZ` 須給時區,皆不收 Date)、`toMs`(狀態檔之時間值轉毫秒)、`normState`(本套件之欄位整理).
+- 自寫而保留者:`formatTimeDef`、`isDateMs`／`isTimeVal`(Date 物件與毫秒範圍之判定)、`toMs`(狀態檔之時間值轉毫秒)、`normState`(本套件之欄位整理).日期之曆法運算(加減日月年、月末、日之存在)本套件沒有;日後需要時一律用 wsemi(`addDay`、`addMonth`、`addYear`、`getMonthLastDay`、`isday` 等),不自寫.
+- `formatTimeDef` 保留之理由(2026-12-04,wsemi 1.9.97 核實,第 846 項):wsemi 無「指定之 `Date` 轉本地 ISO 8601 含位移」之函數(`now2str`、`nowms2str` 只取現在,`genClockTZ` 只取指定時區之現在,`timems2time`、`timemsTZ2time` 只截取所給字串);直接用 dayjs(`format('YYYY-MM-DDTHH:mm:ssZ')`)把位移捨入至 15 分,歷史之地方平時(如 Asia/Kathmandu 1900 年之 +05:41)會寫成另一時刻.wsemi 提供等價函數後改用並刪自寫(已寫回饋).
+- 不改用 wsemi `isDate` 判 Date 物件:本處只判「是否無效日期」,`isDate` 另帶字串解析路徑(含 dayjs)進 dist.
 - 盤點:Grep `^import .* from 'wsemi/src/_` 於 `src/` 須 0 筆;Grep `Atomics\.wait|renameSync|readFileSync|BUSY_CODES` 於 `src/` 只得兩個 Core 之 JSDoc(注入 fs 須提供之方法)各 1 筆,程式碼 0 筆.
 
 ## R-SS-07:呼叫端之訊息遮憑證(診斷輸出與遮罩 D3;比照排程調度類不套 D2)
@@ -101,3 +104,12 @@
 - `read()` 回傳之狀態檔內容仍為一般物件(介面未改):呼叫端以原型屬性名取 `read().active[key]` 而該事項不存在時,取到的是原型之成員,須自行以 `Object.hasOwn` 判斷.
 - 舊狀態檔:1.0.8(含)以前以原型屬性名寫下之事項缺 `since`,不補造(首次成立時間已不可知);原卡住者升版後照常累計 `nMiss` 並恢復.
 - 驗證:`test/unit-alarm.test.mjs`〈事項之key為原型屬性名「…」〉(成員取自 `Object.getOwnPropertyNames(Object.prototype)`)〈多個原型屬性名之key並存〉〈原型屬性名之key其他階段〉〈key為__proto__之事項其欄位名不影響他事項之判定〉〈升版前以原型屬性名寫下之未通知條目〉〈升版前以原型屬性名寫下之已通知條目〉;`test/unit-judgeStale.test.mjs`〈群組名與物件原型屬性同名〉.
+
+## R-SS-12:預設時間字串與時間值之範圍
+
+- 預設之時間字串(`formatTimeDef`):執行環境本地時間之 ISO 8601,至秒,位移取該時刻之本地位移(至分,不捨入至 15 分),年份 0000～9999 補零至四位.位移為整分之時刻可回讀為同一時刻(至秒);歷史之地方平時位移含秒者(執行環境只給到分),回讀差不足 1 分.年份超出 0000～9999 者非標準 ISO(只有注入之時鐘可達).
+- 時間值有效:`Date` 非無效日期;毫秒數(含數字字串)須在 `Date` 可表示範圍(±8.64e15,含端點).超出者視同無效:`opt.now` 函數回傳者拋 `invalid opt.now: …`;`opt.now`、`round` 與 `isDue` 之 now 視為未給(K3);項目時間(`getTime`)與狀態檔之時間值不列入(`toMs` 回 NaN).
+- 站點全集(盤點:Grep `isTimeVal\(|toMs\(|isDateMs\(` 於 `src/`):`_util.mjs` 之 `isTimeVal`、`toMs`、`getClock`;`judgeStale.mjs` 之 `opt.now`(值與函數回傳)、項目時間;`WSysstateAlarmCore.mjs` 之 `readNow`、`lastRunAt`、`lastFailAt`——已套.`toMs` 之字串解析仍為 `Date.parse`(「可解析之時間字串」;不存在之日期如 `2026-02-30T…` 會順延,2026-12-04 裁定維持,見 state).
+- 呼叫端之 `formatTime` 不得拿到本套件其後仍用之 `Date`:改寫傳入之物件不影響 `durationMs`、歷程開始時間與寄送節流.站點全集(盤點:Grep `fmt\(` 於 `src/`,6 處):傳副本 `new Date(d.getTime())` 者 3 處(紀錄器 `begin`、`finish` 與告警 `round`,該 `d` 其後仍用);傳新物件而本套件其後不用者 3 處(紀錄器 `update`、`skip` 之 `clock()`,`finish` 歷程之 `new Date(msStart)`).新增呼叫時,其引數若其後仍用須傳副本.
+- 時區:本套件寫出之時間字串帶位移、逾時與節流以毫秒差計算,結果不隨主機時區;呼叫端自訂 `formatTime`／`getTime` 回傳不帶位移之字串時依 `Date.parse` 解讀(含時刻者以主機本地時間;只有日期之 `YYYY-MM-DD` 依 ECMAScript 視為 UTC 午夜).
+- 驗證:`test/unit-time.test.mjs`(6 個時區以子行程 `env.TZ` 執行並斷言位移確已生效、閏日、跨月跨年、夏令起訖、整日跳過、年份 0000～0999、歷史之地方平時、超出範圍與界上之值、狀態檔內之超界值、〈自訂formatTime收到副本…〉三案);`test/unit-recorder.test.mjs`〈預設時間格式…〉.

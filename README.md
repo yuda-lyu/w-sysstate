@@ -137,7 +137,7 @@ Options (`opt`; a given value of an unexpected type is treated as not given and 
 | `stateSkip` | `'skipped'` | `state` written by `skip` |
 | `keepExtras` | `false` | Keep extra fields of the previous write |
 | `now` | current time | Clock function returning a Date or milliseconds (for tests); throws when it returns an invalid time |
-| `formatTime` | local ISO 8601 | Function converting a Date to the time string |
+| `formatTime` | local ISO 8601 | Function converting a Date to the time string; it receives a copy, so changing that Date does not affect `durationMs` |
 | `retries` | `3` | Retries of rename on busy errors (`EPERM`, `EBUSY`, `EACCES`; non-negative integer) |
 | `pretty` | `false` | Indent the state file |
 | `onChange` | `null` | Called as `onChange(next, prev)` (copies) after each write; errors thrown by it are ignored |
@@ -156,7 +156,7 @@ let rs = WSysstate.judgeStale(states, {
 //rs[i] is { ...states[i], staleMin, stale }
 ```
 
-- An item is stale only when the elapsed time is greater than the threshold (equal is not stale); items with an invalid time, or whose group has no valid time, are not stale. `staleMin` is a function or one positive number for all items (numeric strings accepted); without it no item is judged.
+- An item is stale only when the elapsed time is greater than the threshold (equal is not stale). Invalid times (including milliseconds outside the `Date` range, ±8.64e15) are ignored when picking the newest time of a group; an item whose group (the item itself without `getGroup`) has no valid time is not stale. `staleMin` is a function or one positive number for all items (numeric strings accepted); without it no item is judged.
 - `getTime(item)` customizes the time (default `item.time`; a Date, milliseconds or a parsable string). `now` is a Date, milliseconds or a function returning either (default: current time). Returns a new array and does not change the input; non-object items are returned as `{ value: item, staleMin, stale }`.
 
 ## Alarm issues `WSysstateAlarm(fpState, opt)`
@@ -186,7 +186,7 @@ if (al.isDue(60 * 1000)) { //evaluate at most once per minute
 - `isDue(minMs, now)` tells whether `minMs` (default 0) milliseconds have passed since the last evaluation.
 - Do not call `round` concurrently in one process (wait for the previous call to resolve).
 
-Options (`opt`; unexpected values use the default as above): `nMissRecover` (2), `retryMs` (600000), `nRecoverKeep` (200, max recoveries kept), `now` (clock function), `formatTime`, `retries` (3), `debug`, `funLog`. Options of `round(issues, opt)`: `now` (Date or milliseconds), `send`, `resolveReason`, `debug`, `funLog`.
+Options (`opt`; unexpected values use the default as above): `nMissRecover` (2), `retryMs` (600000), `nRecoverKeep` (200, max recoveries kept), `now` (clock function), `formatTime` (receives a copy of the Date; changing it does not affect the retry throttling), `retries` (3), `debug`, `funLog`. Options of `round(issues, opt)`: `now` (Date or milliseconds), `send`, `resolveReason`, `debug`, `funLog`.
 
 ## Errors
 - Required arguments are checked first and an invalid one throws synchronously (or rejects for `round`) without writing: `fdState`, `fpState` and `fp` of `readSysstate(fp)` must be non-empty strings without NUL (`invalid fdState: must be a non-empty string`), `items` of `judgeStale` must be an array (`invalid items: must be an array`), `issues` of `round` must be an array of valid issues (`invalid issues: must be an array`, `invalid issues[i]: must be an object with a non-empty string key`). Messages do not contain the given values.

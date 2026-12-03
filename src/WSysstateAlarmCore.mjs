@@ -108,7 +108,7 @@ function WSysstateAlarmCore(fpState, opt, fs) {
         ropt = chkOpt(ropt)
         let r = getOptReader('w-sysstate WSysstateAlarm round', ropt) //round之opt自有debug、funLog(K3)
         let d = readNow(r)
-        let sNow = fmt(d)
+        let sNow = fmt(new Date(d.getTime())) //傳副本: d其後仍用(寄送節流), 呼叫端之formatTime改寫不得影響(R-SS-12)
         let send = r('send', null, isfun, 'a function or null', 'null')
         let resolveReason = r('resolveReason', () => RECOVERED, isfun, 'a function', `'${RECOVERED}'`)
 
