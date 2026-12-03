@@ -299,6 +299,126 @@ describe('WSysstateAlarm 告警事項之狀態機', function() {
         assert.deepStrictEqual(logs.map((m) => m.replace(/:.*/, '')), ['nMissRecover', 'retryMs', 'nRecoverKeep'].map((k) => `[w-sysstate WSysstateAlarm] invalid opt.${k}`))
     })
 
+    //R-SS-11: 事項之key為呼叫端給之任意字串; 與物件原型屬性同名者(成員取自執行環境)各階段之行為與一般key相同
+    let keysProto = [...Object.getOwnPropertyNames(Object.prototype), 'prototype']
+    keysProto.forEach((key, i) => {
+        it(`事項之key為原型屬性名「${key}」: 成立、通知、再次成立、不成立、恢復與狀態檔往返皆同一般key`, async function() {
+            let c = mk(`proto${i}`)
+            let since = iso(new Date(t0))
+            let r0 = await c.run(0, [{ key, title: 't-k', detail: 'd-1' }])
+            assert.deepStrictEqual([r0.sent, r0.reason, r0.nActive, c.calls.length], [true, 'sent', 1, 1], '成立: 通知')
+            assert.deepStrictEqual(c.calls[0].toNotify, [{ key, title: 't-k', detail: 'd-1', since, notifiedAt: '', nMiss: 0 }], '待通知帶since')
+            let act0 = c.al.read().active
+            assert.deepStrictEqual(Object.keys(act0), [key], '狀態檔往返: 事項在active')
+            assert.deepStrictEqual(act0[key], { title: 't-k', detail: 'd-1', since, notifiedAt: since, nMiss: 0 }, '寄出後標記已通知')
+            assert.strictEqual((await c.run(1, [{ key, title: 't-k', detail: 'd-2' }])).reason, 'nothing', '再次成立: 不重複通知')
+            assert.deepStrictEqual(c.al.read().active[key], { title: 't-k', detail: 'd-2', since, notifiedAt: since, nMiss: 0 }, '欄位更新, since不變')
+            assert.strictEqual((await c.run(2, [])).reason, 'nothing', '不成立1次')
+            assert.strictEqual(c.al.read().active[key].nMiss, 1)
+            let r3 = await c.run(3, [])
+            assert.deepStrictEqual([r3.sent, r3.reason, r3.nActive], [true, 'sent', 0], '連續2次不成立: 恢復')
+            assert.deepStrictEqual(c.calls[1], { toNotify: [], recovers: [{ key, title: 't-k', detail: 'd-2', since, notifiedAt: since, reason: 'recovered', at: iso(new Date(min(3))) }] })
+            assert.deepStrictEqual(c.al.read().active, {})
+            assert.strictEqual((await c.run(4, [])).reason, 'nothing')
+            assert.strictEqual(c.calls.length, 2)
+        })
+    })
+
+    it('多個原型屬性名之key並存(與一般key混合): 寄送失敗保留、重寄、標記已通知、全部恢復; Object.prototype不受影響', async function() {
+        let c = mk('protomix', [false], { nMissRecover: 1 })
+        let keys = ['constructor', '__proto__', 'toString', 'fail:job', 'hasOwnProperty', 'valueOf']
+        let iss = keys.map((key, i) => ({ key, title: `t-${i}` }))
+        assert.deepStrictEqual((await c.run(0, iss)).reason, 'send-failed')
+        let r1 = await c.run(20, iss)
+        assert.deepStrictEqual([r1.reason, r1.nActive], ['sent', keys.length])
+        assert.deepStrictEqual(c.calls[1].toNotify.map((v) => [v.key, v.title, v.since]), keys.map((key, i) => [key, `t-${i}`, iso(new Date(min(0)))]), '重寄: 順序與since')
+        let act = c.al.read().active
+        assert.deepStrictEqual(Object.keys(act), keys)
+        assert.deepStrictEqual(keys.map((k) => act[k].notifiedAt), keys.map(() => iso(new Date(min(20)))), '寄出者皆標記已通知')
+        assert.strictEqual((await c.run(21, iss)).reason, 'nothing')
+        let r3 = await c.run(22, [])
+        assert.deepStrictEqual([r3.reason, r3.nActive, r3.recovers.map((v) => [v.key, v.since])], ['sent', 0, keys.map((key) => [key, iso(new Date(min(0)))])])
+        //寫入狀態時只改事項本身, 不得改到Object.prototype之屬性
+        assert.deepStrictEqual([({}).notifiedAt, Object.prototype.title, Object.prototype.since], [undefined, undefined, undefined])
+    })
+
+    it('原型屬性名之key其他階段: 缺席1次後重新成立即歸零且不重複通知; 未通知者靜默移除; 寄送失敗之節流與恢復重寄; 順序與讀回之原型同一般物件', async function() {
+        let keys = ['constructor', '__proto__', 'toString', 'valueOf']
+        let iss = keys.map((key) => ({ key }))
+        let c = mk('protoflap', [true, false, true])
+        await c.run(0, iss)
+        await c.run(1, [])
+        assert.deepStrictEqual(keys.map((k) => c.al.read().active[k].nMiss), [1, 1, 1, 1])
+        //R-SS-05: 重新成立即歸零且不重複通知
+        assert.strictEqual((await c.run(2, iss)).reason, 'nothing')
+        assert.deepStrictEqual(keys.map((k) => c.al.read().active[k].nMiss), [0, 0, 0, 0])
+        await c.run(3, [])
+        //恢復寄送失敗: 保存於狀態檔, retryMs內不重試, 之後原樣重寄
+        assert.strictEqual((await c.run(4, [])).reason, 'send-failed')
+        let pend = c.al.read().pendingRecover
+        assert.deepStrictEqual(pend.map((v) => [v.key, v.since, v.at]), keys.map((k) => [k, iso(new Date(t0)), iso(new Date(min(4)))]))
+        assert.strictEqual((await c.run(5, [])).reason, 'retry-wait')
+        assert.strictEqual((await c.run(14, [])).reason, 'sent')
+        assert.deepStrictEqual(c.calls[2].recovers, pend)
+
+        //R-SS-05: 未通知者(無法寄送)不成立達門檻即靜默移除
+        let d = mk('protosilent')
+        await d.al.round(iss, { now: min(0), send: null })
+        await d.al.round([], { now: min(1), send: null })
+        let r = await d.al.round([], { now: min(2), send: null })
+        assert.deepStrictEqual([r.recovers, r.nActive, d.al.read().active], [[], 0, {}])
+
+        //順序同一般物件(數字字串排前); read()之active仍為一般物件
+        let e = mk('protoorder')
+        let r0 = await e.run(0, [{ key: '__proto__' }, { key: '10' }, { key: 'fail:z' }, { key: '2' }, { key: 'constructor' }])
+        assert.deepStrictEqual(r0.toNotify.map((v) => v.key), ['2', '10', '__proto__', 'fail:z', 'constructor'])
+        assert.strictEqual(Object.getPrototypeOf(e.al.read().active), Object.prototype)
+        assert.deepStrictEqual(r0.toNotify.map((v) => Object.getPrototypeOf(v) === Object.prototype), [true, true, true, true, true])
+    })
+
+    it('key為__proto__之事項其欄位名不影響他事項之判定; 同key取最後一筆', async function() {
+        let c = mk('protofield', [], { nMissRecover: 1 })
+        await c.run(0, [{ key: 'title', title: 'a' }, { key: 'detail', title: 'b' }])
+        //R-SS-05: 'title'、'detail'本輪不成立即恢復, 不因另一事項帶同名欄位而視為仍成立
+        let r = await c.run(1, [{ key: '__proto__', title: 'x', detail: 'y' }])
+        assert.deepStrictEqual([r.recovers.map((v) => v.key), r.toNotify.map((v) => v.key), r.nActive], [['title', 'detail'], ['__proto__'], 1])
+        for (let key of ['__proto__', 'constructor']) {
+            let d = mk(`dup${key.replace(/_/g, '')}`)
+            await d.run(0, [{ key, title: 't-a' }, { key, title: 't-b' }])
+            assert.deepStrictEqual([Object.keys(d.al.read().active), d.calls[0].toNotify.map((v) => v.title)], [[key], ['t-b']], key)
+        }
+    })
+
+    it('升版前以原型屬性名寫下之未通知條目(無since): 仍成立者列入待通知(since仍缺), 不成立者靜默移除', async function() {
+        let c = mk('protolegacy0')
+        fs.mkdirSync(path.dirname(c.al.fp), { recursive: true })
+        fs.writeFileSync(c.al.fp, JSON.stringify({ active: { constructor: { title: 't-c', nMiss: 0 }, toString: { title: 't-s', nMiss: 0 } } }))
+        await c.al.round([{ key: 'constructor', title: 't-c2' }], { now: min(0), send: null })
+        let r = await c.al.round([{ key: 'constructor', title: 't-c2' }], { now: min(1), send: null })
+        //R-SS-05: toString未曾通知, 不成立2次即靜默移除; constructor保留待通知
+        assert.deepStrictEqual([r.recovers, r.toNotify.map((v) => [v.key, v.title, v.since]), Object.keys(c.al.read().active)], [[], [['constructor', 't-c2', undefined]], ['constructor']])
+        assert.strictEqual(Object.hasOwn(c.al.read().active.constructor, 'since'), false, 'since不補造')
+    })
+
+    it('升版前以原型屬性名寫下之已通知條目(無since): 仍成立者不重複通知; 不成立者照常累計並恢復; since不補造', async function() {
+        let c = mk('protolegacy')
+        let ts = '2026-11-28T01:00:00.000Z'
+        fs.mkdirSync(path.dirname(c.al.fp), { recursive: true })
+        //1.0.8以前對constructor、toString寫下之條目: 缺since, nMiss恆為0(永不恢復)
+        fs.writeFileSync(c.al.fp, JSON.stringify({ active: { constructor: { title: 't-c', notifiedAt: ts, nMiss: 0 }, toString: { title: 't-s', notifiedAt: ts, nMiss: 0 } } }))
+        assert.strictEqual((await c.run(0, [{ key: 'constructor', title: 't-c2' }])).reason, 'nothing', '已通知者不重複通知')
+        let act = c.al.read().active
+        assert.deepStrictEqual(act.constructor, { title: 't-c2', notifiedAt: ts, nMiss: 0 })
+        assert.strictEqual(act.toString.nMiss, 1, '不成立者累計')
+        let r1 = await c.run(1, [{ key: 'constructor', title: 't-c2' }])
+        //R-SS-05: 卡住之toString於升版後累計達門檻即恢復; 缺since不補造
+        assert.deepStrictEqual([r1.recovers, Object.keys(c.al.read().active)], [[{ key: 'toString', title: 't-s', notifiedAt: ts, reason: 'recovered', at: iso(new Date(min(1))) }], ['constructor']])
+        await c.run(2, [])
+        let r3 = await c.run(3, [])
+        assert.deepStrictEqual(r3.recovers, [{ key: 'constructor', title: 't-c2', notifiedAt: ts, reason: 'recovered', at: iso(new Date(min(3))) }])
+        assert.deepStrictEqual(c.al.read().active, {})
+    })
+
     it('憑證遮罩(D3): 事項之字串欄位(key除外)、恢復理由、round回傳之err遮憑證後才保存與回傳', async function() {
         let c = mk('mask', [new Error('smtp login smtp://mu:Mp7secret@mail.h failed')])
         let it = { key: 'fail:jobM', title: 'jobM: connect postgres://u1:Pt1secret@db/a', detail: 'token=Tk1secret', n: 3, note: 'password=Nt1secret' }

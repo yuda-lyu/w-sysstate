@@ -36,6 +36,14 @@ describe('judgeStale 逾時判定', function() {
         assert.deepStrictEqual(rs2.map((r) => r.stale), [true, false, true, true])
     })
 
+    it('群組名與物件原型屬性同名(__proto__、constructor、toString)者照常以群組內最新時間判定', function() {
+        for (let g of ['__proto__', 'constructor', 'toString']) {
+            //R-SS-11: 群組名為呼叫端給之任意字串; 以群組內最新(3分前)判定, 皆未逾時
+            let rs = judgeStale([{ g, time: ago(20 * 60) }, { g, time: ago(3 * 60) }, { time: ago(20 * 60) }], { staleMin: 15, getGroup: (it) => it.g, now })
+            assert.deepStrictEqual(rs.map((r) => r.stale), [false, false, true], g)
+        }
+    })
+
     it('時間無效或群組內無有效時間者不判; getTime可自訂; 非物件之項以value輸出; 未給門檻全部不判', function() {
         let rs = judgeStale([{ time: 'bad' }, { t: now - 3600000 }, null], { staleMin: 1, getTime: (it) => (it && it.t !== undefined ? it.t : it && it.time), now })
         assert.deepStrictEqual(rs.map((r) => r.stale), [false, true, false])

@@ -96,7 +96,8 @@ function WSysstateAlarmCore(fpState, opt, fs) {
         if (arr === null) {
             throw new Error('invalid issues: must be an array')
         }
-        let kpIss = {}
+        //kpIss與其下之active以事項之key為鍵; key為呼叫端給之任意字串(含__proto__、constructor、toString等物件原型屬性名), 故一律用不含原型之物件, 判有無用Object.hasOwn(R-SS-11)
+        let kpIss = Object.create(null)
         for (let i = 0; i < arr.length; i++) {
             let p = pickIssue(arr[i])
             if (p === null) {
@@ -114,13 +115,13 @@ function WSysstateAlarmCore(fpState, opt, fs) {
         let prev = read()
 
         //active, pendingRecover
-        let active = isobj(prev.active) ? JSON.parse(JSON.stringify(prev.active)) : {}
+        let active = Object.assign(Object.create(null), isobj(prev.active) ? JSON.parse(JSON.stringify(prev.active)) : {}) //對無原型之目標, 狀態檔之__proto__鍵照一般屬性寫入
         let pendingRecover = Array.isArray(prev.pendingRecover) ? [...prev.pendingRecover] : []
 
         //新事項與既有事項之更新
         for (let key of Object.keys(kpIss)) {
             let fields = kpIss[key]
-            let a = active[key]
+            let a = Object.hasOwn(active, key) ? active[key] : undefined
             if (!a) {
                 active[key] = { ...fields, since: sNow, notifiedAt: '', nMiss: 0 }
             }
@@ -131,7 +132,7 @@ function WSysstateAlarmCore(fpState, opt, fs) {
 
         //本輪不成立者: 累計nMiss, 達門檻即移出; 已通知者列入待寄之恢復
         for (let key of Object.keys(active)) {
-            if (kpIss[key]) {
+            if (Object.hasOwn(kpIss, key)) {
                 continue
             }
             let a = active[key]

@@ -14,6 +14,7 @@
 | R-SS-08 | 輸入之檢測與失敗通道(K2、K3、V4、§5.1、P4、V17) | 四檔皆有 |
 | R-SS-09 | 對外函數固定內建 fs,注入 fs 只在 Core | `test/unit-atomic.test.mjs` |
 | R-SS-10 | 只有預設匯出;建置與標準檔依 dspec | `test/unit-recorder.test.mjs`〈預設匯出〉 |
+| R-SS-11 | 以呼叫端給之任意字串為鍵之物件不含原型 | `test/unit-alarm.test.mjs`、`test/unit-judgeStale.test.mjs` |
 
 ## R-SS-01:狀態檔之保留欄位由套件維護,呼叫端不得覆寫
 
@@ -90,3 +91,13 @@
 - `src/WSysstate.mjs` 只有預設匯出,`judgeStale`、`WSysstateAlarm`、`readSysstate` 掛為其屬性(dist 為 UMD:具名與預設並用時,下游之預設匯入取到物件、ESM 之具名匯入取不到).
 - `toolg/gDistRollup.mjs` 為單一入口 `WSysstate.mjs`(`'./src'`、`'./dist'`,external 為 `path`、`fs`);其餘 toolg、`script.txt`、設定檔依〈自有套件之發布與建置腳本〉A 型,參照 w-syslog.無 `.npmignore`(〈自有套件之npm發布範圍〉之兩種情形皆不符).
 - 驗證:`test/unit-recorder.test.mjs`〈預設匯出掛有…〉;dist 以 `node toolg/gDistRollup.mjs` 建置後以 require／import 載入.
+
+## R-SS-11:以呼叫端給之任意字串為鍵之物件不含原型,判有無用 Object.hasOwn
+
+- 事項之 `key` 為任意非空字串(含 `constructor`、`toString`、`__proto__`、`hasOwnProperty` 等物件原型屬性名);各階段(成立、通知、再次成立、不成立、恢復、移除、重寄、狀態檔往返)與一般 key 一致.
+- 以 `key` 為鍵之物件以 `Object.create(null)` 承載(讀入狀態檔之 `active` 以 `Object.assign` 放入該物件,`__proto__` 鍵照一般屬性寫入);判有無一律 `Object.hasOwn`.不用 `Map`:`toNotify` 之順序隨物件鍵序(數字字串排前),改用 `Map` 會改變既有輸出之順序.
+- 站點全集(盤點:Grep `kpIss|active\[` 於 `src/`):`WSysstateAlarmCore.mjs` 之 `kpIss`(承載 1 處、讀 2 處)、`active`(承載 1 處、讀寫經 `Object.keys` 或 `Object.hasOwn`)——已套.`judgeStale.mjs` 之 `kpNewest`:鍵恆帶 `g:`／`i:` 前綴,不與原型屬性同名——刻意不套(以〈群組名與物件原型屬性同名…〉案釘住).
+- 範圍外(未套):事項之**欄位名**與紀錄器附加欄位之欄位名為 `__proto__` 者(`pickIssue` 之 `fields[k]`、`pickExtras` 之 `r[k]`)仍被丟棄,與 1.0.8 以前同;未裁示.
+- `read()` 回傳之狀態檔內容仍為一般物件(介面未改):呼叫端以原型屬性名取 `read().active[key]` 而該事項不存在時,取到的是原型之成員,須自行以 `Object.hasOwn` 判斷.
+- 舊狀態檔:1.0.8(含)以前以原型屬性名寫下之事項缺 `since`,不補造(首次成立時間已不可知);原卡住者升版後照常累計 `nMiss` 並恢復.
+- 驗證:`test/unit-alarm.test.mjs`〈事項之key為原型屬性名「…」〉(成員取自 `Object.getOwnPropertyNames(Object.prototype)`)〈多個原型屬性名之key並存〉〈原型屬性名之key其他階段〉〈key為__proto__之事項其欄位名不影響他事項之判定〉〈升版前以原型屬性名寫下之未通知條目〉〈升版前以原型屬性名寫下之已通知條目〉;`test/unit-judgeStale.test.mjs`〈群組名與物件原型屬性同名〉.
