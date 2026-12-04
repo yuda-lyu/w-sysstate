@@ -3,6 +3,7 @@ import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
+import date2str from 'wsemi/src/date2str.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import maskDiagText from 'wsemi/src/maskDiagText.mjs'
 import maskDiagErr from 'wsemi/src/maskDiagErr.mjs'
@@ -10,21 +11,17 @@ import fsReadTextCore from 'wsemi/src/fsReadTextCore.mjs'
 import fsWriteTextAtomicCore from 'wsemi/src/fsWriteTextAtomicCore.mjs'
 
 
-//內部共用工具(不對外): 時間格式、輸入檢查、opt之讀取、遮罩、讀寫狀態檔; 判斷、opt讀取、遮罩與原子寫檔一律用wsemi(規則帳本R-SS-06、R-SS-07)
+//內部共用工具(不對外): 時間格式、輸入檢查、opt之讀取、遮罩、讀寫狀態檔; 時間格式、判斷、opt讀取、遮罩與原子寫檔一律用wsemi(規則帳本R-SS-06、R-SS-07)
 
 
-//pad, 補零
-let pad = (n, k = 2) => String(n).padStart(k, '0')
-
-
-//formatTimeDef, 預設之時間字串: 本地時間之ISO 8601(至秒, 含時區位移, 年份0000~9999補零至四位), 例如'2026-11-29T22:45:13+08:00'
-//wsemi(1.9.97)無「指定之Date轉本地ISO 8601」之函數: now2str、nowms2str只取現在時間, genClockTZ只取指定時區之現在時間, timems2time、timemsTZ2time只截取所給之字串; dayjs之format把位移捨入至15分(歷史之地方平時會寫成另一時刻), 故自寫(規則帳本R-SS-06)
+//formatTimeDef, 預設之時間字串: wsemi date2str(本機時間之ISO 8601至秒含時區位移), 例如'2026-11-29T22:45:13+08:00'
+//date2str於寫出之本地時間年份超出0000~9999時回'', 空字串寫入狀態檔會使告警之notifiedAt視為未通知、lastFailAt視為無紀錄, 故拋錯而不寫檔(規則帳本R-SS-12)
 let formatTimeDef = (d) => {
-    let off = -d.getTimezoneOffset()
-    let sign = off >= 0 ? '+' : '-'
-    let a = Math.abs(off)
-    let y = d.getFullYear()
-    return `${y >= 0 ? pad(y, 4) : y}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${sign}${pad(Math.floor(a / 60))}:${pad(a % 60)}`
+    let s = date2str(d)
+    if (s === '') {
+        throw new Error('invalid time: must be within years 0000~9999 for the default opt.formatTime')
+    }
+    return s
 }
 
 

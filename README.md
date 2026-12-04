@@ -17,7 +17,7 @@ To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-
 > 2. **`judgeStale`**: staleness check. Judges whether the last update time of each state is too old; items of the same group (e.g. sub-items processed one by one by a single process) are judged by the newest time in the group.
 > 3. **`WSysstateAlarm`**: alarm issue state machine. The caller gives the issues that hold in each round; this package handles de-duplication, recovery, when to notify, and throttling after a failed send. The delivery channel (email, etc.) and the message content are provided by the caller.
 >
-> Built on [wsemi](https://github.com/yuda-lyu/wsemi): writes are atomic (`fsWriteTextAtomic`: a temp file in the same folder, then rename; on Windows, rename failures caused by a busy file (`EPERM`, `EBUSY`, `EACCES`) are retried), messages from the caller are masked for credentials (`maskDiagText`), and options are read by `getOptReader`. Multiple processes writing the same state file at the same time are not handled (use a run lock in the caller).
+> Built on [wsemi](https://github.com/yuda-lyu/wsemi): writes are atomic (`fsWriteTextAtomic`: a temp file in the same folder, then rename; on Windows, rename failures caused by a busy file (`EPERM`, `EBUSY`, `EACCES`) are retried), messages from the caller are masked for credentials (`maskDiagText`), options are read by `getOptReader`, and the default time string is `date2str`. Multiple processes writing the same state file at the same time are not handled (use a run lock in the caller).
 
 ## Installation
 
@@ -99,7 +99,7 @@ Fields of the state file (default `state.json`):
 | Field | Description |
 |---|---|
 | `state` | `running`, `done`, `error`, or `opt.stateSkip` written by `skip` (default `skipped`) |
-| `time` | Time of the last write (default format: local ISO 8601 with offset, e.g. `2026-11-29T22:45:13+08:00`) |
+| `time` | Time of the last write (default format: wsemi `date2str`, local ISO 8601 with offset, e.g. `2026-11-29T22:45:13+08:00`; the offset is the nearest whole minute) |
 | `timeStart`, `timeEnd`, `durationMs` | Start, end and duration of the last round (`durationMs` is null for a round without `begin`) |
 | `nRun` | Number of finished rounds (`skip` is not counted) |
 | `nFail` | Consecutive failed rounds (reset to 0 by a successful round; kept by `update`, `begin` and `skip`) |
@@ -137,7 +137,7 @@ Options (`opt`; a given value of an unexpected type is treated as not given and 
 | `stateSkip` | `'skipped'` | `state` written by `skip` |
 | `keepExtras` | `false` | Keep extra fields of the previous write |
 | `now` | current time | Clock function returning a Date or milliseconds (for tests); throws when it returns an invalid time |
-| `formatTime` | local ISO 8601 | Function converting a Date to the time string; it receives a copy, so changing that Date does not affect `durationMs` |
+| `formatTime` | local ISO 8601 | Function converting a Date to the time string; it receives a copy, so changing that Date does not affect `durationMs`. The default (wsemi `date2str`) only covers local times with years 0000–9999 |
 | `retries` | `3` | Retries of rename on busy errors (`EPERM`, `EBUSY`, `EACCES`; non-negative integer) |
 | `pretty` | `false` | Indent the state file |
 | `onChange` | `null` | Called as `onChange(next, prev)` (copies) after each write; errors thrown by it are ignored |
@@ -192,8 +192,16 @@ Options (`opt`; unexpected values use the default as above): `nMissRecover` (2),
 - Required arguments are checked first and an invalid one throws synchronously (or rejects for `round`) without writing: `fdState`, `fpState` and `fp` of `readSysstate(fp)` must be non-empty strings without NUL (`invalid fdState: must be a non-empty string`), `items` of `judgeStale` must be an array (`invalid items: must be an array`), `issues` of `round` must be an array of valid issues (`invalid issues: must be an array`, `invalid issues[i]: must be an object with a non-empty string key`). Messages do not contain the given values.
 - `opt` (and the `opt` of `round`) must be a plain object, `undefined` or `null`; anything else throws `invalid opt: must be an object` (rejects for `round`).
 - `inp` of the recorder methods must be a plain object, `undefined` or `null`; anything else throws `invalid inp: must be an object` without writing (and `fail` does not record its error).
+- With the default `formatTime`, a clock value whose local time has a year outside 0000–9999 (only possible with an injected clock, `opt.now` or the `now` of `round`) throws `invalid time: must be within years 0000~9999 for the default opt.formatTime` (rejects for `round`) without writing. The year is the one that would be written, i.e. with the offset rounded to the whole minute.
 - A failed write throws (rejects for `round`): the target keeps its previous content and no temp file is left. Errors with a `code` are thrown as `Error('operation failed (code EPERM)')` with the `code` property (no paths in the message). After a failed `end`/`fail`, the errors of the round are kept, so `end` can be called again.
 - `readSysstate` and `read()` return `{}` for a missing or broken file.
+
+## Breaking changes
+
+### Next release
+The default time string is now made by wsemi `date2str` (requires wsemi 1.9.98 or later). Times whose local UTC offset is a whole number of minutes (all present-day time zones) are written as before.
+- A clock value whose local time has a year outside 0000–9999 (only possible with an injected clock) now throws and nothing is written; before, a non-standard string that `Date.parse` cannot read was written. A custom `formatTime` still receives such values.
+- For historical local mean time whose offset has seconds, the offset is now the nearest whole minute and the clock fields follow that offset, so the string reads back as the same instant (to the second); before, the seconds were dropped from the offset but kept in the clock fields, and the read-back differed by up to 59 seconds.
 
 ## Testing
 ```alias

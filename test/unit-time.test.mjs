@@ -51,6 +51,9 @@ describe('預設時間字串與時間值', function() {
         chkTZ('Asia/Kathmandu', -345, [
             ['2026-12-31T20:00:00.000Z', '2027-01-01T01:45:00+05:45'],
         ])
+        chkTZ('Asia/Kolkata', -330, [
+            ['2026-12-31T20:00:00.000Z', '2027-01-01T01:30:00+05:30'],
+        ])
         chkTZ('America/Sao_Paulo', 180, [
             ['2028-03-01T02:59:59.000Z', '2028-02-29T23:59:59-03:00'],
         ])
@@ -78,15 +81,78 @@ describe('預設時間字串與時間值', function() {
         ])
     })
 
-    it('位移欄位取至分, 不捨入至15分(歷史之地方平時)', function() {
-        let [v] = runTZ('Asia/Kathmandu', -345, ['1900-01-01T00:00:00.000Z'])
-        //鑑別前提: 該時刻之位移非15分之倍數
-        assert.ok(v.offset % 15 !== 0, `offset=${v.offset}`)
-        let a = Math.abs(v.offset)
-        let p = (n) => String(n).padStart(2, '0')
-        assert.strictEqual(v.time.slice(-6), `${v.offset <= 0 ? '+' : '-'}${p(Math.floor(a / 60))}:${p(a % 60)}`)
-        //位移欄只到分(含秒之地方平時捨去秒), 回讀與原時刻差不足1分
-        assert.ok(Math.abs(Date.parse(v.time) - Date.parse('1900-01-01T00:00:00.000Z')) < 60000, v.time)
+    //規格(wsemi date2str): 偏移含秒者取最接近之整分, 時刻欄依該偏移換算, 字串解析回之時刻即輸入之時刻(至秒); 不捨入至15分
+    it('歷史之地方平時: 位移取最接近之整分(不捨入至15分), 時刻欄依該位移換算, 回讀為同一時刻(至秒)', function() {
+        let cases = [['Asia/Kathmandu', -345, '1900-01-01T00:00:00.000Z'], ['Asia/Tokyo', -540, '1880-01-01T00:00:00.000Z'], ['America/Los_Angeles', 480, '1880-01-01T00:00:00.000Z']]
+        let secs = []
+        for (let [tz, refOffset, iso] of cases) {
+            let [v] = runTZ(tz, refOffset, [iso])
+            let ms = Date.parse(iso)
+            let offM = Math.sign(v.offSec) * Math.round(Math.abs(v.offSec) / 60)
+            let a = Math.abs(offM)
+            let p = (n) => String(n).padStart(2, '0')
+            let exp = `${new Date(ms + offM * 60000).toISOString().slice(0, 19)}${offM < 0 ? '-' : '+'}${p(Math.floor(a / 60))}:${p(a % 60)}`
+            assert.deepStrictEqual([v.time, v.since], [exp, exp], tz)
+            assert.strictEqual(Date.parse(v.time), ms, `${tz}回讀為同一時刻`)
+            //鑑別前提: 偏移含秒且非15分之倍數(15分捨入者可辨)
+            assert.ok(Math.abs(v.offSec) % 60 !== 0 && offM % 15 !== 0, `${tz} offSec=${v.offSec}`)
+            secs.push({ sec: Math.abs(v.offSec) % 60, sign: Math.sign(v.offSec) })
+        }
+        //鑑別前提: 東西兩側之偏移各至少一例「最接近之整分」與「捨去秒」不同
+        assert.ok(secs.some((s) => s.sec >= 30 && s.sign > 0) && secs.some((s) => s.sec >= 30 && s.sign < 0), JSON.stringify(secs))
+    })
+
+    let MSG_YEAR = 'invalid time: must be within years 0000~9999 for the default opt.formatTime'
+
+    //規格: 預設格式只能寫出本地時間之年份0000~9999(wsemi date2str超出回''); 超出者拋錯而不寫檔, 不得以空字串寫入狀態檔(空字串使告警之notifiedAt視為未通知、lastFailAt視為無紀錄)
+    it('預設時間格式只接受本地時間之年份0000~9999: 界上照常寫出, 超出者紀錄器與告警皆拋錯且不寫檔', function() {
+        let ok = (s) => [s, s, '', '', [true, true]]
+        let ng = [null, null, MSG_YEAR, MSG_YEAR, [false, false]]
+        let pick = (rows) => rows.map((v) => [v.time, v.since, v.errTime, v.errSince, v.wrote])
+        let at = (tz, refOffset, isos) => pick(runTZ(tz, refOffset, isos))
+        assert.deepStrictEqual(at('UTC', 0, ['0000-01-01T00:00:00.000Z', '9999-12-31T23:59:59.999Z', '+010000-01-01T00:00:00.000Z', '-000001-12-31T23:59:59.999Z']), [ok('0000-01-01T00:00:00+00:00'), ok('9999-12-31T23:59:59+00:00'), ng, ng])
+        //以本地年份判定: 同一UTC年份於東時區跨入10000年、於西時區退至-1年
+        assert.deepStrictEqual(at('Asia/Taipei', -480, ['9999-12-31T15:59:59.999Z', '9999-12-31T16:00:00.000Z']), [ok('9999-12-31T23:59:59+08:00'), ng])
+        assert.deepStrictEqual(at('America/Sao_Paulo', 180, ['0000-01-01T00:00:00.000Z']), [ng])
+    })
+
+    it('超出年份範圍之時鐘值: 紀錄器各方法與告警round(opt.now、round之now)皆拋錯, 不寫檔、既有檔不變, 本輪之錯誤保留', async function() {
+        let re = new RegExp(`^Error: ${MSG_YEAR.replace(/[.]/g, '\\.')}$`)
+        let out = [8.64e15, -8.64e15, Date.parse('+010001-01-01T00:00:00Z'), Date.parse('-000002-01-01T00:00:00Z')]
+        let i = 0
+        for (let v of out) {
+            let fd = `${T}/year${i++}`
+            let ss = WSysstate(fd, { now: () => v })
+            for (let f of [() => ss.begin(), () => ss.update(), () => ss.end(), () => ss.fail('e'), () => ss.skip('r')]) {
+                assert.throws(f, re, String(v))
+            }
+            await assert.rejects(WSysstateAlarm(`${fd}/al.json`, { now: () => v }).round([{ key: 'k' }]), re, String(v))
+            await assert.rejects(WSysstateAlarm(`${fd}/al.json`).round([{ key: 'k' }], { now: v }), re, String(v))
+            assert.strictEqual(fs.existsSync(fd), false, '拋錯先於寫檔')
+        }
+        //已有狀態檔者內容不變, 且不呼叫onChange與send; 拋錯之fail所記錯誤保留, 時鐘恢復後end照常寫出
+        let ms = Date.parse('2026-11-29T04:00:00Z')
+        let nChange = 0
+        let nSend = 0
+        let send = async() => {
+            nSend++
+            return true
+        }
+        let ss = WSysstate(`${T}/yearkeep`, { now: () => ms, onChange: () => nChange++ })
+        let al = WSysstateAlarm(`${T}/yearkeep/al.json`, { now: () => ms })
+        ss.begin()
+        await al.round([{ key: 'k' }])
+        let bk = [fs.readFileSync(ss.fp, 'utf8'), fs.readFileSync(al.fp, 'utf8')]
+        assert.strictEqual(nChange, 1, '鑑別前提: 合法寫入會呼叫onChange')
+        ms = 8.64e15
+        assert.throws(() => ss.fail('boom'), re)
+        assert.throws(() => ss.update(), re)
+        await assert.rejects(al.round([{ key: 'k2' }], { send }), re)
+        assert.deepStrictEqual([fs.readFileSync(ss.fp, 'utf8'), fs.readFileSync(al.fp, 'utf8')], bk)
+        assert.deepStrictEqual([nChange, nSend], [1, 0])
+        ms = Date.parse('2026-11-29T04:05:00Z')
+        let s = ss.end()
+        assert.deepStrictEqual([s.state, s.errMsg, s.nFail], ['error', 'boom', 1])
     })
 
     //超出Date可表示範圍(±8.64e15毫秒)之數值, new Date為無效日期
@@ -194,11 +260,12 @@ describe('預設時間字串與時間值', function() {
         })
     }
 
-    it('範圍界上之毫秒值(±8.64e15)仍有效: 可作時鐘值與項目時間', async function() {
+    it('範圍界上之毫秒值(±8.64e15)仍有效: 可作時鐘值(格式由自訂formatTime給)與項目時間', async function() {
         let now = Date.parse('2026-11-29T04:00:00Z')
+        let iso = (d) => d.toISOString()
         for (let v of [8.64e15, -8.64e15]) {
-            let s = WSysstate(`${T}/edge${v > 0 ? 'p' : 'n'}`, { now: () => v }).begin()
-            assert.ok(typeof s.time === 'string' && !s.time.includes('NaN'), s.time)
+            let s = WSysstate(`${T}/edge${v > 0 ? 'p' : 'n'}`, { now: () => v, formatTime: iso }).begin()
+            assert.strictEqual(s.time, iso(new Date(v)))
         }
         let rs = judgeStale([{ g: 'x', time: 8.64e15 }, { g: 'x', time: '2026-11-29T01:00:00Z' }], { staleMin: 5, now, getGroup: (it) => it.g })
         assert.deepStrictEqual(rs.map((r) => r.stale), [false, false], '界上之值列入群組最新時間')

@@ -55,11 +55,11 @@
 
 ## R-SS-06:判斷、opt 讀取、訊息、截斷、讀寫檔一律用 wsemi,不自寫等價實作
 
-- 用 `isestr`、`isobj`、`isfun`、`iseint`、`isenum`、`getOptReader`、`getErrorMessage`、`strTruncate`、`maskDiagText`、`maskDiagErr`、`fsReadTextCore`、`fsWriteTextAtomicCore`(皆以 `wsemi/src/<名>.mjs` 深層匯入;不用底線開頭之內部模組).
-- 自寫而保留者:`formatTimeDef`、`isDateMs`／`isTimeVal`(Date 物件與毫秒範圍之判定)、`toMs`(狀態檔之時間值轉毫秒)、`normState`(本套件之欄位整理).日期之曆法運算(加減日月年、月末、日之存在)本套件沒有;日後需要時一律用 wsemi(`addDay`、`addMonth`、`addYear`、`getMonthLastDay`、`isday` 等),不自寫.
-- `formatTimeDef` 保留之理由(2026-12-04,wsemi 1.9.97 核實,第 846 項):wsemi 無「指定之 `Date` 轉本地 ISO 8601 含位移」之函數(`now2str`、`nowms2str` 只取現在,`genClockTZ` 只取指定時區之現在,`timems2time`、`timemsTZ2time` 只截取所給字串);直接用 dayjs(`format('YYYY-MM-DDTHH:mm:ssZ')`)把位移捨入至 15 分,歷史之地方平時(如 Asia/Kathmandu 1900 年之 +05:41)會寫成另一時刻.wsemi 提供等價函數後改用並刪自寫(已寫回饋).
+- 用 `isestr`、`isobj`、`isfun`、`iseint`、`isenum`、`date2str`、`getOptReader`、`getErrorMessage`、`strTruncate`、`maskDiagText`、`maskDiagErr`、`fsReadTextCore`、`fsWriteTextAtomicCore`(皆以 `wsemi/src/<名>.mjs` 深層匯入;不用底線開頭之內部模組).
+- 自寫而保留者:`isDateMs`／`isTimeVal`(Date 物件與毫秒範圍之判定)、`toMs`(狀態檔之時間值轉毫秒)、`normState`(本套件之欄位整理)、`formatTimeDef`(只包 `date2str` 之失敗通道,不自組時間字串,見 R-SS-12).日期之曆法運算(加減日月年、月末、日之存在)本套件沒有;日後需要時一律用 wsemi(`addDay`、`addMonth`、`addYear`、`getMonthLastDay`、`isday` 等),不自寫.
+- 本地時間字串之格式化用 wsemi `date2str`(2026-12-04,wsemi 1.9.98,第 866 項;此前自寫,第 846 項);不用 dayjs 之 `format`(位移捨入至 15 分).wsemi 依賴下限 `^1.9.98`.
 - 不改用 wsemi `isDate` 判 Date 物件:本處只判「是否無效日期」,`isDate` 另帶字串解析路徑(含 dayjs)進 dist.
-- 盤點:Grep `^import .* from 'wsemi/src/_` 於 `src/` 須 0 筆;Grep `Atomics\.wait|renameSync|readFileSync|BUSY_CODES` 於 `src/` 只得兩個 Core 之 JSDoc(注入 fs 須提供之方法)各 1 筆,程式碼 0 筆.
+- 盤點:Grep `^import .* from 'wsemi/src/_` 於 `src/` 須 0 筆;Grep `Atomics\.wait|renameSync|readFileSync|BUSY_CODES` 於 `src/` 只得兩個 Core 之 JSDoc(注入 fs 須提供之方法)各 1 筆,程式碼 0 筆;Grep `getTimezoneOffset|getFullYear|getMonth\(|getDate\(|getHours\(|getMinutes\(|getSeconds\(|padStart|dayjs` 於 `src/` 須 0 筆(不自組時間字串).
 
 ## R-SS-07:呼叫端之訊息遮憑證(診斷輸出與遮罩 D3;比照排程調度類不套 D2)
 
@@ -107,9 +107,10 @@
 
 ## R-SS-12:預設時間字串與時間值之範圍
 
-- 預設之時間字串(`formatTimeDef`):執行環境本地時間之 ISO 8601,至秒,位移取該時刻之本地位移(至分,不捨入至 15 分),年份 0000～9999 補零至四位.位移為整分之時刻可回讀為同一時刻(至秒);歷史之地方平時位移含秒者(執行環境只給到分),回讀差不足 1 分.年份超出 0000～9999 者非標準 ISO(只有注入之時鐘可達).
+- 預設之時間字串(`formatTimeDef`,經 wsemi `date2str`):執行環境本地時間之 ISO 8601,至秒,含位移,年份 0000～9999 補零至四位;位移取最接近之整分(不捨入至 15 分),時刻欄依該位移換算,故一律回讀為同一時刻(至秒;含歷史之地方平時).寫出之本地時間年份超出 0000～9999 者(只有注入之時鐘或 `round` 之 now 可達)拋 `invalid time: must be within years 0000~9999 for the default opt.formatTime`(`round` 為 reject),且拋錯先於任何寫檔、`onChange` 與 `send`(年份以取整分後之偏移判定,只有歷史地方平時於年界前後 30 秒內與 `getFullYear()` 不同);不得把 `date2str` 之 `''` 寫入狀態檔(`notifiedAt` 空字串即視為未通知、`lastFailAt` 空字串即無紀錄).自訂 `formatTime` 不受此限.
+- 站點全集(盤點:Grep `formatTimeDef|date2str` 於 `src/`):`_util.mjs` 之定義 1 處;`WSysstateCore.mjs`、`WSysstateAlarmCore.mjs` 之 `rdFun(rd, 'formatTime', formatTimeDef, …)` 各 1 處——已套.
 - 時間值有效:`Date` 非無效日期;毫秒數(含數字字串)須在 `Date` 可表示範圍(±8.64e15,含端點).超出者視同無效:`opt.now` 函數回傳者拋 `invalid opt.now: …`;`opt.now`、`round` 與 `isDue` 之 now 視為未給(K3);項目時間(`getTime`)與狀態檔之時間值不列入(`toMs` 回 NaN).
 - 站點全集(盤點:Grep `isTimeVal\(|toMs\(|isDateMs\(` 於 `src/`):`_util.mjs` 之 `isTimeVal`、`toMs`、`getClock`;`judgeStale.mjs` 之 `opt.now`(值與函數回傳)、項目時間;`WSysstateAlarmCore.mjs` 之 `readNow`、`lastRunAt`、`lastFailAt`——已套.`toMs` 之字串解析仍為 `Date.parse`(「可解析之時間字串」;不存在之日期如 `2026-02-30T…` 會順延,2026-12-04 裁定維持,見 state).
 - 呼叫端之 `formatTime` 不得拿到本套件其後仍用之 `Date`:改寫傳入之物件不影響 `durationMs`、歷程開始時間與寄送節流.站點全集(盤點:Grep `fmt\(` 於 `src/`,6 處):傳副本 `new Date(d.getTime())` 者 3 處(紀錄器 `begin`、`finish` 與告警 `round`,該 `d` 其後仍用);傳新物件而本套件其後不用者 3 處(紀錄器 `update`、`skip` 之 `clock()`,`finish` 歷程之 `new Date(msStart)`).新增呼叫時,其引數若其後仍用須傳副本.
 - 時區:本套件寫出之時間字串帶位移、逾時與節流以毫秒差計算,結果不隨主機時區;呼叫端自訂 `formatTime`／`getTime` 回傳不帶位移之字串時依 `Date.parse` 解讀(含時刻者以主機本地時間;只有日期之 `YYYY-MM-DD` 依 ECMAScript 視為 UTC 午夜).
-- 驗證:`test/unit-time.test.mjs`(6 個時區以子行程 `env.TZ` 執行並斷言位移確已生效、閏日、跨月跨年、夏令起訖、整日跳過、年份 0000～0999、歷史之地方平時、超出範圍與界上之值、狀態檔內之超界值、〈自訂formatTime收到副本…〉三案);`test/unit-recorder.test.mjs`〈預設時間格式…〉.
+- 驗證:`test/unit-time.test.mjs`(多時區以子行程 `env.TZ` 執行並斷言位移確已生效、閏日、跨月跨年、夏令起訖、整日跳過、年份 0000～0999、歷史之地方平時、年份超出 0000～9999 之拋錯、不寫檔、不呼叫 `onChange`／`send` 及依本地時間之年界、超出 `Date` 範圍與界上之值、狀態檔內之超界值、〈自訂formatTime收到副本…〉三案);`test/unit-recorder.test.mjs`〈預設時間格式…〉.
