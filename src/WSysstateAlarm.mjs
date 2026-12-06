@@ -13,7 +13,9 @@ import WSysstateAlarmCore from './WSysstateAlarmCore.mjs'
  * - 寄送之內容格式(標題、收件人)由呼叫端於send內決定; 無法寄送(如未設收件人)時呼叫端傳send為null, 事項保留待通知
  * - 事項之key為識別字原樣保存(任意非空字串, 與物件原型屬性同名如'__proto__'、'constructor'、'toString'者亦同; 勿放入憑證); 其餘字串欄位(title、detail等)、恢復理由與round回傳之err經wsemi maskDiagText遮憑證後才保存或回傳; 非字串欄位原樣
  * - 1.0.8(含)以前以原型屬性名為key之事項缺since且永不恢復('__proto__'則完全未保存); 升版後卡住者照常處理(不成立時, 已通知者恢復、未通知者靜默移除), 該等版本寫下之事項不補造since
- * - round之issues為必須參數: 非陣列、或任一事項非一般物件或缺非空字串key時reject且不讀寫狀態檔(本輪不評估; 避免漏傳或錯傳事項而誤判恢復)
+ * - round之issues為必須參數: 非陣列、或任一事項非一般物件(類別實例與Object.create(原型)者不是)或缺非空字串key時reject且不讀寫狀態檔(本輪不評估; 避免漏傳或錯傳事項而誤判恢復)
+ * - round讀前次之狀態: 檔案不存在(ENOENT)或內容損毀即自空狀態起算; 其餘讀取錯誤(如EBUSY、EACCES、EIO)reject而不寫檔、不呼叫send(否則暫時之錯誤會被當成「不存在」, 已通知之事項被重複通知並覆寫); read()與isDue()為讀取類, 讀不到仍回{}與視為到期
+ * - resolveReason回傳Promise(如async函數)者, round等其完成後取其值為理由(reject視同拋錯, 理由為recovered; 永不完成者使round不結束, 時限由呼叫端自設, 同send); 回傳同步值者不經await
  * - 寫入一律原子(同WSysstate); 不處理多行程同時寫同一狀態檔, 同一行程內亦勿並行呼叫round(前一輪resolve後再呼叫)
  *
  * @param {String} fpState 輸入狀態檔路徑非空字串(不含NUL字元), 必須給定
@@ -22,14 +24,14 @@ import WSysstateAlarmCore from './WSysstateAlarmCore.mjs'
  * @param {Number} [opt.retryMs=600000] 輸入send失敗後幾毫秒內不再嘗試非負整數(數字字串亦可), 預設600000
  * @param {Number} [opt.nRecoverKeep=200] 輸入待寄之恢復通知最多保留幾則正整數(數字字串亦可), 預設200
  * @param {Function} [opt.now=null] 輸入時鐘函數(回傳Date或毫秒數, 回傳無效時拋錯), 預設null代表目前時間; round之now優先
- * @param {Function} [opt.formatTime] 輸入時間轉字串函數(傳入Date之副本, 改寫之不影響寄送節流), 預設wsemi date2str之本地時間ISO 8601含時區位移; 預設格式寫出之本地時間年份限0000~9999, 超出時round之Promise reject且不寫檔(只有注入之時鐘或round之now可達)
+ * @param {Function} [opt.formatTime] 輸入時間轉字串函數(傳入Date之副本, 改寫之不影響寄送節流), 回傳須為非空字串, 否則round之Promise reject('invalid opt.formatTime: must return a non-empty string')且不寫檔(其值寫入since、notifiedAt等欄位, 非字串之notifiedAt會使事項每輪重寄且無恢復通知), 預設wsemi date2str之本地時間ISO 8601含時區位移; 預設格式寫出之本地時間年份限0000~9999, 超出時round之Promise reject且不寫檔(只有注入之時鐘或round之now可達)
  * @param {Number} [opt.retries=3] 輸入寫檔之改名遇占用類錯誤之重試次數非負整數(數字字串亦可), 預設3
  * @param {Boolean} [opt.debug=false] 輸入是否於opt之鍵(及isDue之參數)非預期而改用預設時輸出警告布林值, 須恰為true才生效, 警告不含傳入之值, 預設false
  * @param {Function} [opt.funLog=null] 輸入警告輸出函數(msg, { fn, reason, key }), 僅opt.debug為true時讀取, 預設null
  * @returns {Object} 回傳 { fp, read(), isDue(minMs, now), round(issues, opt) }: read回傳狀態(不存在或損毀為{});
  * isDue回傳距前次評估是否已達minMs毫秒(minMs預設0、now預設opt.now, 非預期者改用預設);
- * round回傳Promise, resolve { sent, reason, toNotify, recovers, nActive, err }(reason為'nothing'、'no-sender'、'retry-wait'、'send-failed'或'sent'), round之opt可給now(Date或毫秒數)、send(async({ toNotify, recovers })回傳true代表成功, null為無法寄送)、resolveReason((key, item)回傳字串, 預設'recovered')、debug、funLog;
- * issues或round之opt無效、寫檔失敗時reject Error
+ * round回傳Promise, resolve { sent, reason, toNotify, recovers, nActive, err }(reason為'nothing'、'no-sender'、'retry-wait'、'send-failed'或'sent'), round之opt可給now(Date或毫秒數)、send(async({ toNotify, recovers })回傳true代表成功, null為無法寄送)、resolveReason((key, item)回傳字串或Promise, 預設'recovered')、debug、funLog;
+ * issues或round之opt無效、讀前次狀態遇非ENOENT之錯誤、寫檔失敗時reject Error
  * @throws {Error} fpState無效時throw Error('invalid fpState: must be a non-empty string'); opt非一般物件時throw Error('invalid opt: must be an object')
  * @example
  * need test in nodejs.

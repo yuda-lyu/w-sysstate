@@ -119,16 +119,16 @@ Methods:
 | `end(inp)` | Ends a round |
 | `fail(errMsg, inp)` | Ends a round with one error (empty message: `round failed (no message)`) |
 | `skip(reason, inp)` | Marks the round as skipped (e.g. another process holds the lock); consecutive failures are kept |
-| `read()` | Reads the state (`{}` when missing or broken; counters normalized to non-negative integers) |
+| `read()` | Reads the state (`{}` when missing, unreadable or broken; counters normalized to non-negative integers) |
 | `getRound()` | `{ nErr, errMsgs, running }` of this round (messages already masked) |
 
 `begin`, `update`, `end`, `fail` and `skip` return the written state object.
 
-Options (`opt`; a given value of an unexpected type is treated as not given and the default is used; with `opt.debug: true` a warning without the given value is printed to `opt.funLog` or `console.warn`):
+Options (`opt`; a given value of an unexpected type is treated as not given and the default is used, except `fn`, which is the write target and throws when invalid; with `opt.debug: true` a warning without the given value is printed to `opt.funLog` or `console.warn`):
 
 | Option | Default | Description |
 |---|---|---|
-| `fn` | `'state.json'` | File name of the state file |
+| `fn` | `'state.json'` | File name of the state file: a single file name (no path separators, not `.` or `..`, no `<>:"\|?*` or control characters, no trailing dot or space, not a Windows reserved device name such as `CON`). Given and invalid (an empty string, a number, a path, ...) throws `invalid opt.fn: must be a single file name (...)` instead of falling back to the default, which would overwrite the state file of another job in the same folder; `undefined` and `null` mean not given |
 | `nErrKeep` | `3` | Number of last error messages kept in a round (positive integer; numeric strings accepted) |
 | `errSep` | `'; '` | Separator of error messages |
 | `errMsgMaxLen` | `1000` | Max length of `errMsg` (positive integer) |
@@ -137,10 +137,10 @@ Options (`opt`; a given value of an unexpected type is treated as not given and 
 | `stateSkip` | `'skipped'` | `state` written by `skip` |
 | `keepExtras` | `false` | Keep extra fields of the previous write |
 | `now` | current time | Clock function returning a Date or milliseconds (for tests); throws when it returns an invalid time |
-| `formatTime` | local ISO 8601 | Function converting a Date to the time string; it receives a copy, so changing that Date does not affect `durationMs`. The default (wsemi `date2str`) only covers local times with years 0000–9999 |
+| `formatTime` | local ISO 8601 | Function converting a Date to the time string; it receives a copy, so changing that Date does not affect `durationMs`. It must return a non-empty string, otherwise the write method throws `invalid opt.formatTime: must return a non-empty string` without writing. The default (wsemi `date2str`) only covers local times with years 0000–9999 |
 | `retries` | `3` | Retries of rename on busy errors (`EPERM`, `EBUSY`, `EACCES`; non-negative integer) |
 | `pretty` | `false` | Indent the state file |
-| `onChange` | `null` | Called as `onChange(next, prev)` (copies) after each write; errors thrown by it are ignored |
+| `onChange` | `null` | Called as `onChange(next, prev)` (copies) after each write; errors thrown by it are ignored, and so is the rejection of the Promise it returns (an `async` function); the write does not wait for it |
 | `debug`, `funLog` | `false`, `null` | Warnings of unexpected options |
 
 ## Staleness check `judgeStale(items, opt)`
@@ -184,23 +184,40 @@ if (al.isDue(60 * 1000)) { //evaluate at most once per minute
 - `issues` is required: when it is not an array, or any issue is not a plain object with a non-empty string `key`, `round` rejects and does not read or write the state file (a forgotten or broken `issues` would otherwise make active issues "recover"). The same key given twice: the last one wins.
 - `key` is an identifier and is stored as given: any non-empty string, including names of object prototype members such as `__proto__`, `constructor` or `toString` (do not put credentials in it; masking could merge different issues). With 1.0.8 or earlier such issues were stored without `since` and never recovered (`__proto__` was not stored at all). After upgrading, the stuck ones are handled as usual again (a notified one is recovered, a not yet notified one is removed silently, when it no longer holds); those written by the earlier versions still have no `since`, it is not filled in. The other string fields of an issue (`title`, `detail`, ...), the recovery reason, and `err` returned by `round` are masked for credentials before being stored or returned; non-string fields are stored as given.
 - `isDue(minMs, now)` tells whether `minMs` (default 0) milliseconds have passed since the last evaluation.
+- `resolveReason(key, item)` may return a string or a Promise (e.g. an `async` function): `round` waits for it and uses the resolved value as the reason (masked as above). A rejection, a thrown error or an empty result gives `'recovered'`; a Promise that never settles keeps `round` pending (set a timeout in the caller, as for `send`). A synchronous return value is used right away, without waiting.
+- Before evaluating, `round` reads the previous state. A missing file (`ENOENT`) or broken content starts from an empty state; any other read error (e.g. `EBUSY`, `EACCES`, `EIO`) makes `round` reject without writing and without calling `send` (the error is `Error('operation failed (code EBUSY)')` with the `code` property), because treating a temporary error as "no state" would notify the active issues again and overwrite the state. `read()` and `isDue()` only read, so they still give `{}` and "due".
 - Do not call `round` concurrently in one process (wait for the previous call to resolve).
 
-Options (`opt`; unexpected values use the default as above): `nMissRecover` (2), `retryMs` (600000), `nRecoverKeep` (200, max recoveries kept), `now` (clock function), `formatTime` (receives a copy of the Date; changing it does not affect the retry throttling), `retries` (3), `debug`, `funLog`. Options of `round(issues, opt)`: `now` (Date or milliseconds), `send`, `resolveReason`, `debug`, `funLog`.
+Options (`opt`; unexpected values use the default as above): `nMissRecover` (2), `retryMs` (600000), `nRecoverKeep` (200, max recoveries kept), `now` (clock function), `formatTime` (receives a copy of the Date; changing it does not affect the retry throttling; it must return a non-empty string, otherwise `round` rejects with `invalid opt.formatTime: must return a non-empty string` without writing, because a non-string `notifiedAt` would make an issue look never notified: sent again every round and never recovered), `retries` (3), `debug`, `funLog`. Options of `round(issues, opt)`: `now` (Date or milliseconds), `send`, `resolveReason`, `debug`, `funLog`.
 
 ## Errors
 - Required arguments are checked first and an invalid one throws synchronously (or rejects for `round`) without writing: `fdState`, `fpState` and `fp` of `readSysstate(fp)` must be non-empty strings without NUL (`invalid fdState: must be a non-empty string`), `items` of `judgeStale` must be an array (`invalid items: must be an array`), `issues` of `round` must be an array of valid issues (`invalid issues: must be an array`, `invalid issues[i]: must be an object with a non-empty string key`). Messages do not contain the given values.
-- `opt` (and the `opt` of `round`) must be a plain object, `undefined` or `null`; anything else throws `invalid opt: must be an object` (rejects for `round`).
-- `inp` of the recorder methods must be a plain object, `undefined` or `null`; anything else throws `invalid inp: must be an object` without writing (and `fail` does not record its error).
+- `opt` (and the `opt` of `round`) must be a plain object (prototype `Object.prototype` or `null`), `undefined` or `null`; anything else, including an instance of a class and an object made by `Object.create(proto)`, throws `invalid opt: must be an object` (rejects for `round`).
+- `inp` of the recorder methods must be a plain object (same rule), `undefined` or `null`; anything else throws `invalid inp: must be an object` without writing (and `fail` does not record its error). An issue of `round` must be a plain object too.
+- `opt.fn` is the write target: given and not a single file name, it throws `invalid opt.fn: must be a single file name (...)` (no value in the message) before anything is written.
+- A custom `formatTime` must return a non-empty string, otherwise `invalid opt.formatTime: must return a non-empty string` is thrown (`round` rejects) before anything is written.
+- Before a write, the previous state is read: a missing file (`ENOENT`) or broken content starts from an empty state, any other read error (e.g. `EBUSY`, `EACCES`, `EIO`) throws `Error('operation failed (code EBUSY)')` (rejects for `round`) without writing, so a temporary read error does not reset the counters or the notified issues (the errors of the round are kept, as after a failed write).
 - With the default `formatTime`, a clock value whose local time has a year outside 0000–9999 (only possible with an injected clock, `opt.now` or the `now` of `round`) throws `invalid time: must be within years 0000~9999 for the default opt.formatTime` (rejects for `round`) without writing. The year is the one that would be written, i.e. with the offset rounded to the whole minute.
 - A failed write throws (rejects for `round`): the target keeps its previous content and no temp file is left. Errors with a `code` are thrown as `Error('operation failed (code EPERM)')` with the `code` property (no paths in the message). After a failed `end`/`fail`, the errors of the round are kept, so `end` can be called again.
-- `readSysstate` and `read()` return `{}` for a missing or broken file.
+- `readSysstate` and `read()` return `{}` for a missing, unreadable or broken file.
 
 ## Breaking changes
 
 ### Next release
+The package now depends on wsemi `^1.9.104` (the input checks and fixes below use its `chkPath` with `segment`, `getOptReader` (`rd.strict`, `rd.int`, `rd.num`), `isPlainObj`, `pmConvertResolve` and `dtpick`).
+
 The default time string is now made by wsemi `date2str` (requires wsemi 1.9.98 or later). Times whose local UTC offset is a whole number of minutes (all present-day time zones) are written as before.
 - A clock value whose local time has a year outside 0000–9999 (only possible with an injected clock) now throws and nothing is written; before, a non-standard string that `Date.parse` cannot read was written. A custom `formatTime` still receives such values.
+
+Input checks (valid use is not affected):
+- `opt.fn` must be a single file name. An empty string, a number or another invalid value no longer falls back to `state.json` (it used to overwrite the state file of another job in the same folder), and a path such as `'sub/state.json'` or `'..\\x.json'` (written below or outside the folder) now throws `invalid opt.fn: …`. Use `fdState` for the folder.
+- `opt`, `inp` and the issues of `round` must be plain objects. An instance of a class or an object made by `Object.create(proto)` now throws (rejects for `round`); before, `opt` passed the check and then every option silently took its default (e.g. the state was written to `state.json`, `staleMin` of `judgeStale` had no effect), `inp` lost its fields, and the inherited fields of an issue were dropped. (A plain object with a fake `Symbol.toStringTag` used to be rejected and is now accepted.)
+- A custom `formatTime` that returns anything but a non-empty string now throws before writing; before, the value was written into the time fields (a non-string `notifiedAt` made `round` send the issue again every round and never send a recovery).
+- Reading the previous state before a write now throws on any error other than a missing file (`ENOENT`) and writes nothing; before, such an error was taken as "no state" and the write reset the counters (or notified the active issues again). Broken content still starts from an empty state; `read()`, `readSysstate` and `isDue()` still give `{}`.
+
+Fixes (no input change needed):
+- `onChange` returning a rejected Promise (an `async` function that throws) no longer ends in an unhandled rejection; it is ignored like a thrown error.
+- `resolveReason` returning a Promise is now waited for (the reason used to be `[object Promise]`, and a rejection was unhandled).
 - For historical local mean time whose offset has seconds, the offset is now the nearest whole minute and the clock fields follow that offset, so the string reads back as the same instant (to the second); before, the seconds were dropped from the offset but kept in the clock fields, and the read-back differed by up to 59 seconds.
 
 ## Testing

@@ -1,8 +1,11 @@
 import isobj from 'wsemi/src/isobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import isstr from 'wsemi/src/isstr.mjs'
+import isbol from 'wsemi/src/isbol.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
+import chkPathMsg from 'wsemi/src/chkPath.mjs'
 import date2str from 'wsemi/src/date2str.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import maskDiagText from 'wsemi/src/maskDiagText.mjs'
@@ -25,36 +28,34 @@ let formatTimeDef = (d) => {
 }
 
 
-//chkPath, 路徑類之一般參數(S4): 非空字串且不含NUL字元, 否則拋錯(訊息不含輸入值, V19、V20)
+//chkPath, 路徑類之一般參數(S4): 非空字串且不含NUL字元, 否則拋錯(判定與訊息由wsemi chkPath單一擁有, 不含輸入值, V19、V20; 本函數只包失敗通道)
 let chkPath = (v, name) => {
-    if (!isestr(v)) {
-        throw new Error(`invalid ${name}: must be a non-empty string`)
-    }
-    if (v.indexOf('\0') >= 0) {
-        throw new Error(`invalid ${name}: must not contain a NUL character`)
+    let msg = chkPathMsg(v, name)
+    if (msg !== '') {
+        throw new Error(msg)
     }
     return v
 }
 
 
-//chkOpt, opt本身(V4): undefined、null視為未給(回{}), 其餘非一般物件(含已撤銷之Proxy)拋錯
+//chkOpt, opt本身(V4): undefined、null視為未給(回{}), 其餘非一般物件(類別實例、Object.create(原型)、陣列、函數、已撤銷之Proxy等)拋錯(isPlainObj, O1)
 let chkOpt = (opt) => {
     if (opt === undefined || opt === null) {
         return {}
     }
-    if (!isobj(opt)) {
+    if (!isPlainObj(opt)) {
         throw new Error('invalid opt: must be an object')
     }
     return opt
 }
 
 
-//chkInp, 附加欄位inp(一般參數, 可省略): undefined、null視為未給(回{}), 其餘非一般物件拋錯; inp為要寫入之資料, 不比照opt鍵改用預設(無效不得被當成空而回成功, P4)
+//chkInp, 附加欄位inp(一般參數, 可省略): undefined、null視為未給(回{}), 其餘非一般物件(同chkOpt之判定)拋錯; inp為要寫入之資料, 不比照opt鍵改用預設(無效不得被當成空而回成功, P4)
 let chkInp = (inp) => {
     if (inp === undefined || inp === null) {
         return {}
     }
-    if (!isobj(inp)) {
+    if (!isPlainObj(inp)) {
         throw new Error('invalid inp: must be an object')
     }
     return inp
@@ -78,7 +79,7 @@ let snapArr = (v) => {
 //maskText, 呼叫端給之訊息(任意值: Error取message, 字串原樣, 其餘序列化)轉為字串並遮憑證(診斷輸出與遮罩D3: 只遮憑證; 訊息來自使用端, 比照排程調度類不套D2); 永不拋錯
 let maskText = (v) => {
     let s = maskDiagText(getErrorMessage(v), [])
-    return typeof s === 'string' ? s : ''
+    return isstr(s) ? s : ''
 }
 
 
@@ -114,7 +115,7 @@ let toMs = (v) => {
     if (typeof v === 'number') {
         return isDateMs(v) ? v : NaN
     }
-    if (typeof v === 'string' && v !== '') {
+    if (isestr(v)) {
         return Date.parse(v)
     }
     return NaN
@@ -139,30 +140,64 @@ let getClock = (now) => {
 //rdInt, 經getOptReader讀整數類之opt鍵(min以上, 數字字串轉換後使用, K4、K7), 非預期者改用預設(K3)
 let rdInt = (rd, key, def, min) => {
     let desc = min >= 1 ? 'a positive integer' : 'a non-negative integer'
-    return Number(rd(key, def, (v) => iseint(v, { min }), desc, String(def)))
+    return rd.int(key, def, { min }, desc)
 }
 
 
 //rdBool, 經getOptReader讀布林類之opt鍵(B1: 只收原始布林)
-let rdBool = (rd, key, def) => rd(key, def, (v) => typeof v === 'boolean', 'a boolean', String(def))
+let rdBool = (rd, key, def) => rd(key, def, isbol, 'a boolean', String(def))
 
 
 //rdFun, 經getOptReader讀函數類之opt鍵(F1)
 let rdFun = (rd, key, def, defDesc) => rd(key, def, isfun, 'a function', defDesc)
 
 
-//rdEstr, 經getOptReader讀非空字串類之opt鍵(S1, 不含NUL字元)
-let rdEstr = (rd, key, def) => rd(key, def, (v) => isestr(v) && v.indexOf('\0') < 0, 'a non-empty string', `'${def}'`)
+//rdEstr, 經getOptReader讀非空字串類之opt鍵(S1, 不含NUL字元; 判定同wsemi chkPath之基本款)
+let rdEstr = (rd, key, def) => rd(key, def, (v) => chkPathMsg(v, key) === '', 'a non-empty string', `'${def}'`)
 
 
 //rdStr, 經getOptReader讀字串類之opt鍵(S2, 可空)
-let rdStr = (rd, key, def) => rd(key, def, (v) => typeof v === 'string', 'a string', `'${def}'`)
+let rdStr = (rd, key, def) => rd(key, def, isstr, 'a string', `'${def}'`)
 
 
-//readJson, 以注入之fs讀json檔(wsemi fsReadTextCore), 不存在、讀不到或損毀回null
-let readJson = (fp, fs) => {
+//rdFileName, 經getOptReader以嚴格讀取(rd.strict)讀寫入目標之檔名類opt鍵(K3例外, 輸入參數之檢測機制§11〈寫入或刪除目標之路徑opt比照〉): 未給(undefined、null)取預設, 給了而非單一檔名(非字串、空字串、含路徑分隔字元、.、..、保留裝置名、含NUL等)即拋錯, 不改用預設; 判定由wsemi chkPath(segment)擁有, 訊息不含傳入之值
+let rdFileName = (rd, key, def) => rd.strict(key, def, (v) => chkPathMsg(v, `opt.${key}`, { segment: true }) === '', 'a single file name (no path separators, not \'.\' or \'..\', no control characters or <>:"|?*, no trailing dot or space, not a Windows reserved device name)')
+
+
+//rdFormatTime, 經getOptReader讀formatTime(F1): 自訂函數之回傳須為非空字串(其值寫入時間欄; 告警之notifiedAt非字串即永被視為未通知, 每輪重寄且無恢復通知), 否則於使用時拋錯(同opt.now回傳無效之處置, R-SS-08); 預設函數自有之失敗通道不受影響
+let rdFormatTime = (rd) => {
+    let f = rdFun(rd, 'formatTime', formatTimeDef, 'a local ISO 8601 string')
+    if (f === formatTimeDef) {
+        return f
+    }
+    return (d) => {
+        let s = f(d)
+        if (!isestr(s)) {
+            throw new Error('invalid opt.formatTime: must return a non-empty string')
+        }
+        return s
+    }
+}
+
+
+//isAbsentErr, 讀檔錯誤是否為「不存在」(ENOENT): 注入之fs拋出非Error之值、無code、code非ENOENT者皆非; 讀取錯誤物件之屬性拋錯者亦非
+let isAbsentErr = (err) => {
+    try {
+        return err instanceof Error && err.code === 'ENOENT'
+    }
+    catch (e) {
+        return false
+    }
+}
+
+
+//readJsonCore, 以注入之fs讀json檔(wsemi fsReadTextCore): 不存在(ENOENT)或內容損毀回null; 其餘讀取錯誤(EBUSY、EACCES、EIO、EISDIR等暫時或未知之錯誤)依strict: false回null、true拋錯(經maskErr, 不含路徑)
+let readJsonCore = (fp, fs, strict) => {
     let r = fsReadTextCore(fp, { fs })
     if (r.error !== undefined) {
+        if (strict && !isAbsentErr(r.error)) {
+            throw maskErr(r.error)
+        }
         return null
     }
     try {
@@ -172,6 +207,14 @@ let readJson = (fp, fs) => {
         return null
     }
 }
+
+
+//readJson, 讀取類(read、isDue、readSysstate): 不存在、讀不到或損毀回null(載明行為)
+let readJson = (fp, fs) => readJsonCore(fp, fs, false)
+
+
+//readJsonStrict, 寫入前讀前次之狀態(紀錄器begin、update、end、fail、skip, 告警round): 不存在(ENOENT)或損毀回null(自空狀態起算, 載明行為); 其餘讀取錯誤拋錯而不覆寫(否則暫時之錯誤會被當成「不存在」, 隨後之寫入使計數歸零、已通知之事項被重複通知)
+let readJsonStrict = (fp, fs) => readJsonCore(fp, fs, true)
 
 
 //normState, 整理狀態檔之內容: 非物件回{}; 計數非非負整數者為0, errMsg非字串者為'', history非陣列者移除, 其餘欄位原樣
@@ -185,7 +228,7 @@ let normState = (o) => {
             r[k] = Number.isSafeInteger(r[k]) && r[k] >= 0 ? r[k] : 0
         }
     }
-    if (r.errMsg !== undefined && typeof r.errMsg !== 'string') {
+    if (r.errMsg !== undefined && !isstr(r.errMsg)) {
         r.errMsg = ''
     }
     if (r.history !== undefined && !Array.isArray(r.history)) {
@@ -222,7 +265,10 @@ export {
     rdFun,
     rdEstr,
     rdStr,
+    rdFileName,
+    rdFormatTime,
     readJson,
+    readJsonStrict,
     normState,
     writeJson
 }

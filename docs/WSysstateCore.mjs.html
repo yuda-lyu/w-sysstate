@@ -47,9 +47,11 @@
         <article>
             <pre class="prettyprint source linenums"><code>import path from 'path'
 import isestr from 'wsemi/src/isestr.mjs'
+import dtpick from 'wsemi/src/dtpick.mjs'
 import strTruncate from 'wsemi/src/strTruncate.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
-import { formatTimeDef, chkPath, chkOpt, chkInp, maskText, getClock, rdInt, rdBool, rdFun, rdEstr, rdStr, readJson, normState, writeJson } from './_util.mjs'
+import pmConvertResolve from 'wsemi/src/pmConvertResolve.mjs'
+import { chkPath, chkOpt, chkInp, maskText, getClock, rdInt, rdBool, rdFun, rdEstr, rdStr, rdFileName, rdFormatTime, readJson, readJsonStrict, normState, writeJson } from './_util.mjs'
 
 
 //RESERVED, 狀態檔之保留欄位: 由本套件維護, 呼叫端之inp不得覆寫(傳入時忽略)
@@ -92,7 +94,7 @@ function WSysstateCore(fdState, opt, fs) {
 
     //opt, 經wsemi getOptReader: 給了就檢測, 非預期之輸入視為未給而改用預設(K3), opt.debug為true時另輸出警告(不含傳入之值)
     let rd = getOptReader('w-sysstate WSysstate', opt)
-    let fn = rdEstr(rd, 'fn', 'state.json')
+    let fn = rdFileName(rd, 'fn', 'state.json') //寫入目標: 嚴格讀取(給了而非單一檔名即拋錯, 不改用預設; 否則會靜默改寫同夾他任務之state.json或寫到資料夾外)
     let nErrKeep = rdInt(rd, 'nErrKeep', 3, 1)
     let errSep = rdStr(rd, 'errSep', '; ')
     let errMsgMaxLen = rdInt(rd, 'errMsgMaxLen', 1000, 1)
@@ -101,10 +103,11 @@ function WSysstateCore(fdState, opt, fs) {
     let stateSkip = rdEstr(rd, 'stateSkip', 'skipped')
     let keepExtras = rdBool(rd, 'keepExtras', false)
     let clock = getClock(rdFun(rd, 'now', null, 'the current time'))
-    let fmt = rdFun(rd, 'formatTime', formatTimeDef, 'a local ISO 8601 string')
+    let fmt = rdFormatTime(rd)
     let retries = rdInt(rd, 'retries', 3, 0)
     let pretty = rdBool(rd, 'pretty', false)
     let onChange = rdFun(rd, 'onChange', null, 'null')
+    let callOnChange = onChange === null ? null : pmConvertResolve(onChange) //回傳之Promise只會resolve: async之onChange其reject不成為未處理之rejection
 
     let fp = path.join(fdState, fn)
 
@@ -113,8 +116,11 @@ function WSysstateCore(fdState, opt, fs) {
     let nErr = 0
     let msStart = null
 
-    //read, 讀狀態(保留欄位已整理為合法值)
+    //read, 讀狀態(保留欄位已整理為合法值; 讀取類: 不存在、讀不到或損毀回{}, 載明行為)
     let read = () => normState(readJson(fp, fs))
+
+    //readPrev, 寫入前讀前次之狀態: 不存在(ENOENT)或損毀自空狀態起算; 其餘讀取錯誤(EBUSY、EACCES、EIO等)拋錯而不寫檔(否則暫時之錯誤被當成不存在, 隨後之寫入使計數歸零; R-SS-08)
+    let readPrev = () => normState(readJsonStrict(fp, fs))
 
     //carry, 沿用前次之保留欄位(與附加欄位, 若keepExtras); 計數與摘要一律帶出(初次為0與空字串), 讀取端不必判斷有無; history只在nHistory>0時沿用(至多nHistory則)
     let carry = (prev) => {
@@ -123,11 +129,7 @@ function WSysstateCore(fdState, opt, fs) {
             Object.assign(r, pickExtras(prev))
         }
         Object.assign(r, { nRun: 0, nFail: 0, nFailTotal: 0, errMsg: '' })
-        for (let k of CARRY) {
-            if (prev[k] !== undefined) {
-                r[k] = prev[k]
-            }
-        }
+        Object.assign(r, dtpick(prev, CARRY)) //prev取自狀態檔(JSON值), 無undefined之欄位
         if (nHistory > 0 &amp;&amp; Array.isArray(prev.history)) {
             r.history = prev.history.slice(-nHistory)
         }
@@ -143,12 +145,12 @@ function WSysstateCore(fdState, opt, fs) {
         return [...h, item].slice(-nHistory)
     }
 
-    //write, 原子寫入並呼叫onChange
+    //write, 原子寫入並呼叫onChange(同步拋錯與Promise之reject皆忽略)
     let write = (next, prev) => {
         writeJson(fp, next, { fs, retries, pretty })
-        if (onChange) {
+        if (callOnChange !== null) {
             try {
-                onChange(JSON.parse(JSON.stringify(next)), JSON.parse(JSON.stringify(prev)))
+                callOnChange(JSON.parse(JSON.stringify(next)), JSON.parse(JSON.stringify(prev)))
             }
             catch (err) {}
         }
@@ -165,7 +167,7 @@ function WSysstateCore(fdState, opt, fs) {
     //begin, 開始一輪: 寫running與timeStart; 前次仍為running者(未結束即被終止)依detectInterrupted計為失敗之一輪
     let begin = (inp) => {
         let ex = pickExtras(chkInp(inp))
-        let prev = read()
+        let prev = readPrev()
         let d = clock()
         let sNow = fmt(new Date(d.getTime())) //傳副本: d其後仍用(msStart), 呼叫端之formatTime改寫不得影響(R-SS-12)
         let base = carry(prev)
@@ -191,7 +193,7 @@ function WSysstateCore(fdState, opt, fs) {
     //update, 進度寫入: state為running, 保留欄位沿用(不清除失敗紀錄), 附加欄位以本次所給者為準
     let update = (inp) => {
         let ex = pickExtras(chkInp(inp))
-        let prev = read()
+        let prev = readPrev()
         let next = { ...carry(prev), ...ex, state: 'running', time: fmt(clock()) }
         return write(next, prev)
     }
@@ -204,7 +206,7 @@ function WSysstateCore(fdState, opt, fs) {
 
     //finish, 結束一輪(ex為已取出之附加欄位): 本輪有錯誤寫error(nFail加1、errMsg為摘要), 否則done(nFail歸零、errMsg清空)
     let finish = (ex) => {
-        let prev = read()
+        let prev = readPrev()
         let d = clock()
         let sNow = fmt(new Date(d.getTime())) //傳副本: d其後仍用(durationMs)
         let bErr = nErr > 0
@@ -256,7 +258,7 @@ function WSysstateCore(fdState, opt, fs) {
     //skip, 本輪略過(如另一行程持鎖): 寫opt.stateSkip與skipReason(遮憑證), 連續失敗輪數等沿用不變, 不計入nRun
     let skip = (reason, inp) => {
         let ex = pickExtras(chkInp(inp))
-        let prev = read()
+        let prev = readPrev()
         let next = { ...carry(prev), ...ex, state: stateSkip, time: fmt(clock()), skipReason: maskText(reason) }
         write(next, prev)
         errs = []
@@ -297,7 +299,7 @@ export default WSysstateCore
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 05 2026 16:29:20 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 07 2026 00:50:15 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

@@ -46,16 +46,19 @@
 ## R-SS-05:告警事項之去重、恢復與重試節流
 
 - 已通知者不重複通知;連續 `nMissRecover` 次不成立才恢復,未通知者靜默移除;只在寄送失敗後依 `retryMs` 節流;寄送前先記失敗時間、成功才清除;`send` 為 null(或非函數)時保留待通知;`resolveReason` 回空字串或拋錯時理由為 `recovered`.
+- `resolveReason` 回傳 Promise(`ispm`,如 async 函數)者 `round` 等其完成後取其值為理由(2026-12-06,第 916 項):reject 視同拋錯(理由 `recovered`)、不成為未處理之 rejection;同步回傳值不經 `await`(無寄送時 `round` 於呼叫當下即同步寫入,時點同修前).依據:`round` 本為 async,等待為相容之延伸;修前 Promise 被 `maskText` 序列化為 `[object Promise]`,reject 無人處理.永不完成者使 `round` 不結束,時限由呼叫端自設(同 `send`).不採「只收同步而拒 thenable」:async 取理由(查資料庫等)為合理用法,拒收等於把修前之錯誤改成新錯誤.只認原生 Promise(`ispm`),不處理自訂 thenable.
 - `issues` 非陣列或任一事項無效即 reject,不讀寫狀態檔(原型把非陣列當成「本輪無事項」,漏傳兩輪即誤報已恢復).
 - 恢復通知為 `{ key, ...事項之欄位, reason, at }`:保留事項保存於狀態檔之欄位(含 `since`、`notifiedAt` 與呼叫端欄位;不含內部計數 `nMiss`),`key`、`reason`、`at` 以恢復之值為準;未寄出者連同欄位保存,至多 `nRecoverKeep` 則;舊版留下之待寄恢復原樣寄出.需求出處:使用端,Gitea #276(使用端要列開始時間與異常期間;1.0.7 以前只保留 `key`、`title`、`reason`、`at`).
 - 事項欄位須於呼叫 `resolveReason` **之前**深複製:回呼收到事項本身,其增改未經遮罩(R-SS-07),且不可序列化之值(如 BigInt)使寫檔拋錯、其後每輪皆敗.`title` 例外,取值時點在呼叫之後(沿用 1.0.7;回呼改寫之 `title` 不再遮,同 1.0.7).
 - `toNotify` 為 `{ key, ...事項之欄位 }`,含 `nMiss`(未改;與恢復通知之差:恢復通知無 `nMiss`、多 `reason`、`at`,且欄位一律為 JSON 值).
 - 站點全集(盤點:Grep `pendingRecover\.push` 於 `src/`):`WSysstateAlarmCore.mjs` 之 `round`(1 處).
-- 驗證:`test/unit-alarm.test.mjs`〈同一事項只通知一次〉〈恢復通知保留事項之欄位〉〈resolveReason於item上之增改〉〈升版前留下之狀態〉〈待寄之恢復只保留最近nRecoverKeep則〉〈事項缺title或title為空字串〉〈恢復待寄時同一事項又成立〉〈憑證遮罩〉.
+- 驗證:`test/unit-alarm.test.mjs`〈同一事項只通知一次〉〈恢復通知保留事項之欄位〉〈resolveReason於item上之增改〉〈升版前留下之狀態〉〈待寄之恢復只保留最近nRecoverKeep則〉〈事項缺title或title為空字串〉〈恢復待寄時同一事項又成立〉〈憑證遮罩〉〈resolveReason回傳Promise〉〈resolveReason為同步函數時不經await〉.
 
 ## R-SS-06:判斷、opt 讀取、訊息、截斷、讀寫檔一律用 wsemi,不自寫等價實作
 
-- 用 `isestr`、`isobj`、`isfun`、`iseint`、`isenum`、`date2str`、`getOptReader`、`getErrorMessage`、`strTruncate`、`maskDiagText`、`maskDiagErr`、`fsReadTextCore`、`fsWriteTextAtomicCore`(皆以 `wsemi/src/<名>.mjs` 深層匯入;不用底線開頭之內部模組).
+- 用 `isestr`、`isstr`、`isbol`、`isobj`、`isPlainObj`、`isfun`、`isenum`、`ispm`、`chkPath`、`dtpick`、`pmConvertResolve`、`date2str`、`getOptReader`(含 `rd.int`、`rd.num`、`rd.strict`)、`getErrorMessage`、`strTruncate`、`maskDiagText`、`maskDiagErr`、`fsReadTextCore`、`fsWriteTextAtomicCore`(皆以 `wsemi/src/<名>.mjs` 深層匯入;不用底線開頭之內部模組).wsemi 依賴下限 `^1.9.104`(`rd.num`、`chkPath` 之 `segment`、`pmConvertResolve` 之 reject 處置於此版皆有).
+- 站點處置(2026-12-06,第 916 項,wsemi 下游盤查 ST1~ST15):已套——ST1 `chkOpt`、`chkInp`、`pickIssue` 改 `isPlainObj`;ST2 路徑之一般參數(`chkPath` 只包失敗通道)與 `rdEstr`(`stateSkip`)之判定改 wsemi `chkPath` 基本款(語料 20 值與舊判定逐位相同);ST3 `opt.fn` 見 R-SS-08;ST4 `rdInt` 改 `rd.int`(語料 51 值〔min 為 0 與 1 各一〕只差 `-0`→`0`,不可觀察);ST5 `isDue` 之 `minMs` 改 `rd.num`(同語料,只差 `-0`→`0`);ST6 `onChange` 經 `pmConvertResolve`;ST7 `typeof` 之字串、布林判定改 `isstr`、`isbol`、`isestr`(`typeof v === 'number'` 不在此列,保留);ST8 `carry` 之取欄位改 `dtpick`(取自狀態檔之 JSON 值,無 `undefined`,鍵序同).刻意不套(D 類)——ST9 `isDateMs`、`isTimeVal`、`getClock`;ST11 `readJson`(R-SS-09 須注入 fs);ST12 狀態檔值之 `isobj` 判定與 `judgeStale` 之項目 `isobj`(項目為呼叫端之任意物件,類別實例之存取器欄位可正常讀,改 `isPlainObj` 會使其靜默不判);ST13 JSON 往返深複製(`oo` 失敗靜默回 `{}`);ST14 `snapArr`;ST15 `judgeStale` 之門檻(函數或正數之聯合型).待另輪——ST10 `toMs`(待 wsemi `timeTZ2ms`,第 920 項).
+- 盤點(2026-12-06):Grep `typeof` 於 `src/` 只得 `_util.mjs` 之 `typeof v === 'number'` 1 處(ST9 之 `toMs`);Grep `isobj\(` 於 `src/` 只得狀態檔值與 `judgeStale` 項目之判定(上列 ST12),`chkOpt`、`chkInp`、`pickIssue` 為 0.
 - 自寫而保留者:`isDateMs`／`isTimeVal`(Date 物件與毫秒範圍之判定)、`toMs`(狀態檔之時間值轉毫秒)、`normState`(本套件之欄位整理)、`formatTimeDef`(只包 `date2str` 之失敗通道,不自組時間字串,見 R-SS-12).日期之曆法運算(加減日月年、月末、日之存在)本套件沒有;日後需要時一律用 wsemi(`addDay`、`addMonth`、`addYear`、`getMonthLastDay`、`isday` 等),不自寫.
 - 本地時間字串之格式化用 wsemi `date2str`(2026-12-04,wsemi 1.9.98,第 866 項;此前自寫,第 846 項);不用 dayjs 之 `format`(位移捨入至 15 分).wsemi 依賴下限 `^1.9.98`.
 - 不改用 wsemi `isDate` 判 Date 物件:本處只判「是否無效日期」,`isDate` 另帶字串解析路徑(含 dayjs)進 dist.
@@ -72,17 +75,19 @@
 
 | 入口 | 一般參數 | opt | 通道 |
 |---|---|---|---|
-| `WSysstate(fdState, opt)`、`WSysstateAlarm(fpState, opt)` | 非空字串、不含 NUL | V4 | 同步 throw |
-| 紀錄器 `begin`／`update`／`end`(inp)、`fail`(errMsg, inp)、`skip`(reason, inp) | inp:undefined／null 為未給,其餘非一般物件無效;訊息為任意值(X) | — | 同步 throw,先於寫檔;`fail` 之 inp 無效時不記錯誤 |
+| `WSysstate(fdState, opt)`、`WSysstateAlarm(fpState, opt)` | 非空字串、不含 NUL(wsemi `chkPath`) | V4(`isPlainObj`:類別實例、`Object.create(原型)` 無效);`opt.fn` 為寫入目標,嚴格讀取(見下) | 同步 throw |
+| 紀錄器 `begin`／`update`／`end`(inp)、`fail`(errMsg, inp)、`skip`(reason, inp) | inp:undefined／null 為未給,其餘非一般物件(`isPlainObj`)無效;訊息為任意值(X) | — | 同步 throw,先於寫檔;`fail` 之 inp 無效時不記錯誤 |
 | `readSysstate(fp)` | 非空字串、不含 NUL(無效不當成不存在,P4) | 無 opt | 同步 throw |
 | `judgeStale(items, opt)` | 陣列 | V4 | 同步 throw |
-| `round(issues, opt)` | 陣列,各事項為一般物件且含非空字串 key | V4 | reject,先於讀寫狀態檔 |
+| `round(issues, opt)` | 陣列,各事項為一般物件(`isPlainObj`)且含非空字串 key | V4 | reject,先於讀寫狀態檔 |
 | `isDue(minMs, now)` | 帶預設之位置參數(視同 opt 鍵,K2) | — | 非預期改用預設 |
 
-- opt 各鍵一律經 `getOptReader`(K3:非預期視為未給、改用預設;`opt.debug` 為 true 時警告,不含傳入之值);數字類收數字字串(K7),轉換後使用(K4).
-- 函數型選項(`opt.now`)回傳無效時,於使用時同步 throw `invalid opt.now: must return a valid Date or milliseconds`.
+- opt 各鍵一律經 `getOptReader`(K3:非預期視為未給、改用預設;`opt.debug` 為 true 時警告,不含傳入之值),**唯寫入目標 `opt.fn` 例外**(下條);數字類收數字字串(K7),轉換後使用(K4;整數類用 `rd.int`、數值類用 `rd.num`).
+- **寫入目標 `opt.fn`**(2026-12-06,第 916 項;dspec〈輸入參數之檢測機制〉§11〈寫入或刪除目標之路徑 opt 比照〉,原 K3 一律改用預設與之不符,改本條):以 `rd.strict` 讀,判定為 wsemi `chkPath(v, 'opt.fn', { segment: true })`——須為單一檔名(非空字串、不含 NUL、路徑分隔字元、`<>:"|?*` 與控制字元,不為 `.`、`..`、Windows 保留裝置名,尾端非點或空白);給了而無效即同步 throw `invalid opt.fn: must be a single file name (no path separators, not '.' or '..', no control characters or <>:"|?*, no trailing dot or space, not a Windows reserved device name)`(不含輸入值),先於任何寫入;`undefined`、`null` 為未給(預設 `state.json`);不警告.理由:改用預設會靜默改寫同資料夾他任務之 `state.json`,`..\x.json` 則寫到資料夾外.子資料夾以 `fdState` 表達,`opt.fn` 不收路徑.站點全集(盤點:Grep `rdFileName|path\.join\(fdState` 於 `src/`):`WSysstateCore.mjs` 之 `fn`(1 處)——已套;`fdState`、`fpState` 為必須參數,已由 `chkPath` 檢測;`stateSkip` 為寫入之值而非路徑,不屬寫入目標,維持 K3.
+- 函數型選項回傳無效時,於使用時 throw:`opt.now` 回傳須為有效時間(`invalid opt.now: must return a valid Date or milliseconds`);**`opt.formatTime` 回傳須為非空字串**(2026-12-06,第 916 項;`invalid opt.formatTime: must return a non-empty string`,先於任何寫入;預設函數自有之年份拋錯不變).理由:其值寫入時間欄,告警之 `notifiedAt` 非字串即永被 `isestr` 視為未通知,事項每輪重寄且無恢復通知.紀錄器為同步 throw,告警 `round` 為 reject.站點全集(盤點:Grep `rdFormatTime|rdFun\(rd, 'formatTime'` 於 `src/`):`WSysstateCore.mjs`、`WSysstateAlarmCore.mjs` 各 1 處(皆經 `rdFormatTime`)——已套.
+- **讀取失敗**(2026-12-06,第 916 項;主控裁示 12-05 裁 5②甲):寫入類(紀錄器 `begin`、`update`、`end`、`fail`、`skip`,告警 `round`)讀前次之狀態時,檔案不存在(`ENOENT`)或內容損毀自空狀態起算(載明行為不變),**其餘讀取錯誤(`EBUSY`、`EACCES`、`EIO`、`EISDIR`、注入之 fs 拋出非 Error 之值等)拋錯而不寫檔**(錯誤經 `maskErr`:`operation failed (code X)`,保留 `code`);紀錄器本輪之錯誤與開始時間保留(讀取在重置之前)、告警不呼叫 `send`.讀取類(`read()`、`readSysstate`、`isDue()`)不變:讀不到回 `{}`、視為到期.理由:暫時之錯誤被當成「不存在」,隨後之寫入使計數歸零、已通知之事項被重複通知並覆寫.只認 `ENOENT` 為不存在(含 `ENOTDIR` 者亦拋錯:其後之寫入本即失敗).站點全集(盤點:Grep `readJsonStrict|readJson\(` 於 `src/`):`readJsonStrict` 3 處(紀錄器之 `readPrev`、告警之 `readPrev`,定義 1)——已套;`readJson` 3 處(紀錄器 `read`、告警 `read`、`readSysstate`)——讀取類,刻意不套.
 - 訊息依 V19:`invalid <名稱>: must be <種類描述>`,不含輸入值(V20).
-- 驗證:各測試檔之〈一般參數無效〉〈opt本身非一般物件〉〈opt各鍵非預期〉案.
+- 驗證:各測試檔之〈一般參數無效〉〈opt本身非一般物件〉〈opt各鍵非預期〉案;`test/unit-recorder.test.mjs`〈opt.fn〉3 案、〈opt與inp為類別實例〉2 案、〈自訂formatTime回傳非非空字串〉、〈整數類opt之各種值〉、〈stateSkip〉;`test/unit-alarm.test.mjs`〈opt為類別實例〉〈事項為類別實例〉〈自訂formatTime回傳非非空字串〉〈isDue之minMs各種值〉;`test/unit-judgeStale.test.mjs`〈opt為類別實例〉;`test/unit-readerr.test.mjs`(讀取失敗 5 案).
 
 ## R-SS-09:對外函數固定內建 fs,注入 fs 只在 Core
 
@@ -112,5 +117,6 @@
 - 時間值有效:`Date` 非無效日期;毫秒數(含數字字串)須在 `Date` 可表示範圍(±8.64e15,含端點).超出者視同無效:`opt.now` 函數回傳者拋 `invalid opt.now: …`;`opt.now`、`round` 與 `isDue` 之 now 視為未給(K3);項目時間(`getTime`)與狀態檔之時間值不列入(`toMs` 回 NaN).
 - 站點全集(盤點:Grep `isTimeVal\(|toMs\(|isDateMs\(` 於 `src/`):`_util.mjs` 之 `isTimeVal`、`toMs`、`getClock`;`judgeStale.mjs` 之 `opt.now`(值與函數回傳)、項目時間;`WSysstateAlarmCore.mjs` 之 `readNow`、`lastRunAt`、`lastFailAt`——已套.`toMs` 之字串解析仍為 `Date.parse`(「可解析之時間字串」;不存在之日期如 `2026-02-30T…` 會順延,2026-12-04 裁定維持,見 state).
 - 呼叫端之 `formatTime` 不得拿到本套件其後仍用之 `Date`:改寫傳入之物件不影響 `durationMs`、歷程開始時間與寄送節流.站點全集(盤點:Grep `fmt\(` 於 `src/`,6 處):傳副本 `new Date(d.getTime())` 者 3 處(紀錄器 `begin`、`finish` 與告警 `round`,該 `d` 其後仍用);傳新物件而本套件其後不用者 3 處(紀錄器 `update`、`skip` 之 `clock()`,`finish` 歷程之 `new Date(msStart)`).新增呼叫時,其引數若其後仍用須傳副本.
+- 自訂 `formatTime` 之回傳須為非空字串,否則使用時拋錯(其值寫入時間欄;告警之 `notifiedAt` 非字串即永被視為未通知),判定見 R-SS-08〈函數型選項回傳無效〉條;預設函數不經此檢查.
 - 時區:本套件寫出之時間字串帶位移、逾時與節流以毫秒差計算,結果不隨主機時區;呼叫端自訂 `formatTime`／`getTime` 回傳不帶位移之字串時依 `Date.parse` 解讀(含時刻者以主機本地時間;只有日期之 `YYYY-MM-DD` 依 ECMAScript 視為 UTC 午夜).
 - 驗證:`test/unit-time.test.mjs`(多時區以子行程 `env.TZ` 執行並斷言位移確已生效、閏日、跨月跨年、夏令起訖、整日跳過、年份 0000～0999、歷史之地方平時、年份超出 0000～9999 之拋錯、不寫檔、不呼叫 `onChange`／`send` 及依本地時間之年界、超出 `Date` 範圍與界上之值、狀態檔內之超界值、〈自訂formatTime收到副本…〉三案);`test/unit-recorder.test.mjs`〈預設時間格式…〉.

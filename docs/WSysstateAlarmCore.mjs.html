@@ -46,21 +46,23 @@
     <section>
         <article>
             <pre class="prettyprint source linenums"><code>import isobj from 'wsemi/src/isobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import isstr from 'wsemi/src/isstr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import isenum from 'wsemi/src/isenum.mjs'
+import ispm from 'wsemi/src/ispm.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
-import { formatTimeDef, chkPath, chkOpt, snapArr, maskText, isTimeVal, toDate, toMs, getClock, rdInt, rdFun, readJson, writeJson } from './_util.mjs'
+import { chkPath, chkOpt, snapArr, maskText, isTimeVal, toDate, toMs, getClock, rdInt, rdFun, rdFormatTime, readJson, readJsonStrict, writeJson } from './_util.mjs'
 
 
 //RECOVERED, 預設之恢復理由
 let RECOVERED = 'recovered'
 
 
-//pickIssue, 取一則事項: 須為一般物件且含非空字串key, 否則回null(含讀取拋錯); key原樣(識別字, 不遮罩: 遮罩可使不同事項合併), 其餘字串欄位遮憑證, 非字串欄位原樣
+//pickIssue, 取一則事項: 須為一般物件(isPlainObj; 類別實例、Object.create(原型)者之繼承欄位與原型存取器之欄位不會被取到, 靜默略去即無效)且含非空字串key, 否則回null(含讀取拋錯); key原樣(識別字, 不遮罩: 遮罩可使不同事項合併), 其餘字串欄位遮憑證, 非字串欄位原樣
 let pickIssue = (it) => {
     try {
-        if (!isobj(it)) {
+        if (!isPlainObj(it)) {
             return null
         }
         let key = it.key
@@ -73,7 +75,7 @@ let pickIssue = (it) => {
                 continue
             }
             let v = it[k]
-            fields[k] = typeof v === 'string' ? maskText(v) : v
+            fields[k] = isstr(v) ? maskText(v) : v
         }
         return { key, fields }
     }
@@ -103,12 +105,18 @@ function WSysstateAlarmCore(fpState, opt, fs) {
     let retryMs = rdInt(rd, 'retryMs', 600000, 0)
     let nRecoverKeep = rdInt(rd, 'nRecoverKeep', 200, 1)
     let clockDef = getClock(rdFun(rd, 'now', null, 'the current time'))
-    let fmt = rdFun(rd, 'formatTime', formatTimeDef, 'a local ISO 8601 string')
+    let fmt = rdFormatTime(rd)
     let retries = rdInt(rd, 'retries', 3, 0)
 
-    //read, 讀狀態, 不存在或損毀回{}
+    //read, 讀狀態(讀取類: 不存在、讀不到或損毀回{}, 載明行為)
     let read = () => {
         let o = readJson(fpState, fs)
+        return isobj(o) ? o : {}
+    }
+
+    //readPrev, 寫入前讀前次之狀態: 不存在(ENOENT)或損毀自空狀態起算; 其餘讀取錯誤(EBUSY、EACCES、EIO等)拋錯而不寫檔(否則暫時之錯誤被當成不存在, 已通知之事項被重複通知並覆寫; R-SS-08)
+    let readPrev = () => {
+        let o = readJsonStrict(fpState, fs)
         return isobj(o) ? o : {}
     }
 
@@ -121,7 +129,7 @@ function WSysstateAlarmCore(fpState, opt, fs) {
     //isDue, 距前次評估(lastRunAt)已達minMs毫秒(供呼叫端節流評估頻率); 無紀錄或紀錄無效即為到期; minMs與now為帶預設之位置參數, 非預期者改用預設(K2、K3)
     let isDue = (minMs, now) => {
         let r = getOptReader('w-sysstate WSysstateAlarm isDue', { minMs, now, debug: rd.debug, funLog: rd.funLog })
-        let ms = Number(r('minMs', 0, (v) => isenum(v, { min: 0 }), 'a non-negative number', '0'))
+        let ms = r.num('minMs', 0, { min: 0 }, 'a non-negative number')
         let d = readNow(r)
         let msLast = toMs(read().lastRunAt)
         return Number.isNaN(msLast) || d.getTime() - msLast >= ms
@@ -133,8 +141,8 @@ function WSysstateAlarmCore(fpState, opt, fs) {
      * @param {Object} [ropt={}] 輸入設定物件
      * @param {Date|Number} [ropt.now] 輸入本輪時間(Date或毫秒數), 預設opt.now
      * @param {Function|null} [ropt.send=null] 輸入寄送函數async({ toNotify, recovers })回傳true代表成功; 未給或null為無法寄送(事項保留待通知)
-     * @param {Function} [ropt.resolveReason] 輸入恢復理由函數(key, item)回傳字串, 預設'recovered'
-     * @returns {Promise&lt;Object>} resolve { sent, reason, toNotify, recovers, nActive, err }; reason為'nothing'、'no-sender'、'retry-wait'、'send-failed'或'sent'; issues或ropt無效時reject Error, 不讀寫狀態檔
+     * @param {Function} [ropt.resolveReason] 輸入恢復理由函數(key, item)回傳字串或Promise(等其完成; reject視同拋錯), 預設'recovered'
+     * @returns {Promise&lt;Object>} resolve { sent, reason, toNotify, recovers, nActive, err }; reason為'nothing'、'no-sender'、'retry-wait'、'send-failed'或'sent'; issues或ropt無效時reject Error, 不讀寫狀態檔; 讀前次狀態遇非ENOENT之錯誤時reject Error, 不寫檔
      */
     let round = async(issues, ropt) => {
 
@@ -159,7 +167,7 @@ function WSysstateAlarmCore(fpState, opt, fs) {
         let send = r('send', null, isfun, 'a function or null', 'null')
         let resolveReason = r('resolveReason', () => RECOVERED, isfun, 'a function', `'${RECOVERED}'`)
 
-        let prev = read()
+        let prev = readPrev()
 
         //active, pendingRecover
         let active = Object.assign(Object.create(null), isobj(prev.active) ? JSON.parse(JSON.stringify(prev.active)) : {}) //對無原型之目標, 狀態檔之__proto__鍵照一般屬性寫入
@@ -198,7 +206,11 @@ function WSysstateAlarmCore(fpState, opt, fs) {
             delete fields.nMiss
             let reason = RECOVERED
             try {
-                reason = maskText(resolveReason(key, a))
+                let rr = resolveReason(key, a)
+                if (ispm(rr)) {
+                    rr = await rr //回傳Promise(如async函數)者等其完成; reject視同拋錯(理由為recovered), 不成為未處理之rejection; 同步之回傳值不經await(寫入之時點同修前)
+                }
+                reason = maskText(rr)
             }
             catch (err) {}
             if (reason === '') {
@@ -282,7 +294,7 @@ export default WSysstateAlarmCore
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 05 2026 16:29:20 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 07 2026 00:50:15 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

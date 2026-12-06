@@ -5,6 +5,7 @@ import path from 'path'
 import assert from 'assert'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WSysstateAlarm from '../src/WSysstateAlarm.mjs'
+import { collectUnhandled } from './tools/unhandled.mjs'
 
 let T = path.resolve('./test/_tmp/alarm')
 let t0 = Date.parse('2026-11-29T04:00:00Z')
@@ -436,6 +437,154 @@ describe('WSysstateAlarm 告警事項之狀態機', function() {
         assert.strictEqual(c.calls[2].recovers[0].title, 'jobM: connect postgres://***@db/a')
         assert.deepStrictEqual([c.calls[2].recovers[0].detail, c.calls[2].recovers[0].n, c.calls[2].recovers[0].note], ['token=***', 3, 'password=***'], '恢復通知保留之欄位為已遮者(含呼叫端自訂欄位)')
         assert.ok(!c.raw().toString('utf8').includes('secret'), '狀態檔不含任何密碼')
+    })
+
+    //R-SS-08(V4、O1): opt、round之opt與事項須為一般物件; 類別實例與Object.create(原型)非一般物件
+    class Cfg {
+        constructor() {
+            this.nMissRecover = 1
+        }
+    }
+    class Item {
+        constructor() {
+            this.key = 'k-inst'
+            this.title = 't-inst'
+        }
+    }
+    it('opt、round之opt為類別實例或Object.create(原型)者即無效: 工廠同步拋錯、round reject且狀態檔不變(修前: 各鍵靜默全取預設)', async function() {
+        for (let v of [new Cfg(), Object.create({ nMissRecover: 1 }), Object.create(new Cfg())]) {
+            assert.throws(() => WSysstateAlarm(`${T}/m2/state.json`, v), /^Error: invalid opt: must be an object$/)
+        }
+        assert.strictEqual(fs.existsSync(`${T}/m2`), false)
+        let c = mk('m2r')
+        await c.run(0, [A])
+        let raw = c.raw()
+        for (let v of [new Cfg(), Object.create({ send: c.send }), Object.create(new Cfg())]) {
+            await assert.rejects(() => c.al.round([A], v), /^Error: invalid opt: must be an object$/)
+        }
+        assert.ok(c.raw().equals(raw), '狀態檔不變')
+        assert.strictEqual(c.calls.length, 1)
+        //無原型之物件與帶偽標籤之一般物件仍為一般物件
+        assert.strictEqual((await c.al.round([A], Object.assign(Object.create(null), { now: min(1), send: c.send }))).reason, 'nothing')
+        assert.strictEqual((await c.al.round([A], { [Symbol.toStringTag]: 'Array', now: min(2), send: c.send })).reason, 'nothing')
+    })
+
+    it('事項為類別實例或Object.create(原型)者即無效(須為一般物件): round reject, 不讀寫狀態檔(修前: 繼承之key與原型存取器之欄位被靜默略去)', async function() {
+        let c = mk('m2i')
+        for (let [i, v] of [new Item(), Object.create({ key: 'k-proto', title: 't' }), Object.create(new Item())].entries()) {
+            await assert.rejects(() => c.run(0, [A, v]), /^Error: invalid issues\[1\]: must be an object with a non-empty string key$/, `case ${i}`)
+        }
+        assert.strictEqual(fs.existsSync(c.al.fp), false, '不寫狀態檔')
+        assert.strictEqual(c.calls.length, 0)
+        //無原型之物件仍有效
+        let r = await c.run(0, [Object.assign(Object.create(null), { key: 'k-null', title: 't-null' })])
+        assert.deepStrictEqual(r.toNotify.map((v) => [v.key, v.title]), [['k-null', 't-null']])
+    })
+
+    //M8之延伸: resolveReason回傳Promise(async函數)時理由曾成'[object Promise]', reject時為未處理之rejection
+    it('resolveReason回傳Promise(async函數)者等其完成: 理由取其值並遮憑證; reject、resolve空字串或拋錯時為recovered; 不產生未處理之rejection', async function() {
+        let c = mk('rr', [], { nMissRecover: 1 })
+        await c.run(0, [A, B, { key: 'k3' }, { key: 'k4' }, { key: 'k5' }])
+        let nCall = 0
+        let got = await collectUnhandled(async() => {
+            let r = await c.run(1, [], {
+                resolveReason: (k) => {
+                    nCall++
+                    if (k === A.key) {
+                        return new Promise((resolve) => setImmediate(() => resolve('gone-a ftp://u:Zz1secret@h'))) //延後完成
+                    }
+                    if (k === B.key) {
+                        return Promise.reject(new Error('b-rej'))
+                    }
+                    if (k === 'k3') {
+                        return Promise.resolve('')
+                    }
+                    if (k === 'k4') {
+                        return (async() => {
+                            throw new Error('k4-rej')
+                        })()
+                    }
+                    return Promise.reject(null)
+                }
+            })
+            assert.deepStrictEqual(r.recovers.map((v) => [v.key, v.reason]), [[A.key, 'gone-a ftp://***@h'], [B.key, 'recovered'], ['k3', 'recovered'], ['k4', 'recovered'], ['k5', 'recovered']])
+        })
+        assert.deepStrictEqual(got, [], '不得有未處理之rejection')
+        assert.strictEqual(nCall, 5)
+        assert.deepStrictEqual(c.calls[1].recovers.map((v) => v.reason), ['gone-a ftp://***@h', 'recovered', 'recovered', 'recovered', 'recovered'])
+        assert.ok(!c.raw().toString('utf8').includes('secret'))
+        assert.deepStrictEqual(c.al.read().pendingRecover, [], '寄出後清空')
+        assert.strictEqual(c.al.read().lastFailAt, '')
+    })
+
+    it('resolveReason為同步函數時不經await: 無寄送時round於呼叫當下即已同步寫入(寫入之時點同修前, 只有回傳Promise者才等待)', async function() {
+        let c = mk('rr-sync', [], { nMissRecover: 1 })
+        await c.run(0, [A])
+        let p = c.al.round([], { now: min(1), send: null, resolveReason: () => 'sync-why' })
+        //round尚未被await: 同步路徑已寫入狀態檔(lastRunAt為本輪時間)並把恢復列入待寄
+        let st = JSON.parse(c.raw().toString('utf8'))
+        assert.strictEqual(st.lastRunAt, iso(new Date(min(1))))
+        assert.deepStrictEqual(st.pendingRecover.map((v) => v.reason), ['sync-why'])
+        assert.strictEqual((await p).reason, 'no-sender')
+    })
+
+    it('resolveReason回傳Promise者: round於呼叫當下尚未寫入, 等其完成之後才寫(修前: 不等待而把Promise字串化)', async function() {
+        let c2 = mk('rr-async', [], { nMissRecover: 1 })
+        await c2.run(0, [A])
+        let p2 = c2.al.round([], { now: min(1), send: null, resolveReason: async() => 'async-why' })
+        assert.strictEqual(JSON.parse(c2.raw().toString('utf8')).lastRunAt, iso(new Date(min(0))), '等待其完成前不寫入')
+        assert.deepStrictEqual((await p2).recovers.map((v) => v.reason), ['async-why'])
+        assert.strictEqual(JSON.parse(c2.raw().toString('utf8')).lastRunAt, iso(new Date(min(1))))
+    })
+
+    //M8之延伸: 自訂formatTime回傳非字串或空字串(sNow寫入since、notifiedAt、lastFailAt、lastRunAt; notifiedAt非字串即永被視為未通知: 每輪重寄且無恢復通知)
+    it('自訂formatTime回傳非非空字串(數字、空字串、null、undefined、Date、物件、布林)即round reject, 先於讀寫狀態檔與send', async function() {
+        for (let [i, v] of [12345, '', null, undefined, new Date(t0), {}, true].entries()) {
+            let c = mk(`ft${i}`, [], { formatTime: () => v })
+            await assert.rejects(() => c.run(0, [A]), /^Error: invalid opt\.formatTime: must return a non-empty string$/, `case ${i}`)
+            assert.strictEqual(fs.existsSync(c.al.fp), false, '拋錯先於寫檔')
+            assert.strictEqual(c.calls.length, 0)
+        }
+        let c = mk('ft-own', [], {
+            formatTime: () => {
+                throw new Error('mine')
+            },
+        })
+        await assert.rejects(() => c.run(0, [A]), /^Error: mine$/)
+    })
+
+    //ST5: isDue之minMs(rd.num)與舊寫法Number(rd(...isenum...))之結果相同(只差-0, 不可觀察); 預期值取自修前版之實測(lastRunAt為t0, now為t0+60000)
+    it('isDue之minMs各種值(數字字串、前後空白、科學記號、非整數、進位字首、全形與阿拉伯數字、包裝物件等): 有效者轉換後使用、其餘改用預設0(K2、K3)', async function() {
+        let c = mk('st5')
+        await c.run(0, [A])
+        let notDue = [61000, '61000', ' 61000 ', '+61000', '6.1e4', '0061000', 61000.5, '\t61000\n', '61000.']
+        let dueByDefault = [-61000, '-1', 'x', '', ' ', '0x10000', '0b1111', 'Infinity', Infinity, NaN, true, [61000], ['61000'], {}, new Number(61000), 61000n, () => 61000, '٦١٠٠٠', '６１０００', '61_000', '1e400', '--61000', undefined, null] // eslint-disable-line no-new-wrappers
+        for (let [i, v] of notDue.entries()) {
+            assert.strictEqual(c.al.isDue(v, min(1)), false, `有效者(${i})`)
+        }
+        for (let [i, v] of dueByDefault.entries()) {
+            assert.strictEqual(c.al.isDue(v, min(1)), true, `非預期者(${i})改用預設0`)
+        }
+        //恰等於間隔者到期(>=)
+        for (let v of [60000, '60000', '6e4']) {
+            assert.strictEqual(c.al.isDue(v, min(1)), true)
+        }
+    })
+
+    //ST5: 0之邊界(預設0與有效下界0): 預設與非預期者用0, 故距前次評估恰0毫秒到期、早於前次評估(時鐘倒退)1毫秒不到期; 0與小數(0.5)為有效值照用; 負數非預期(即使-1恰等於倒退之毫秒數)
+    it('isDue之minMs於0之邊界: 預設0、有效下界0與小數; 負數非預期改用預設0(時鐘倒退1毫秒不到期)', async function() {
+        let c = mk('st5-zero')
+        await c.run(0, [A])
+        let t = min(0)
+        for (let v of [undefined, null, 0, '0', -1, '-1', -0.5, 'x']) {
+            assert.strictEqual(c.al.isDue(v, t), true, `minMs=${String(v)}: 距前次評估0毫秒(0以上即到期)`)
+            assert.strictEqual(c.al.isDue(v, t - 1), false, `minMs=${String(v)}: 早於前次評估1毫秒(<0)不到期`)
+            assert.strictEqual(c.al.isDue(v, t + 1), true, `minMs=${String(v)}: 晚於前次評估1毫秒到期`)
+        }
+        //0.5為有效之非負數: 距前次0毫秒未達、1毫秒已達
+        assert.strictEqual(c.al.isDue(0.5, t), false, '0.5有效: 距前次0毫秒未達')
+        assert.strictEqual(c.al.isDue('0.5', t), false, '數字字串0.5有效')
+        assert.strictEqual(c.al.isDue(0.5, t + 1), true, '0.5有效: 距前次1毫秒已達')
     })
 
 })

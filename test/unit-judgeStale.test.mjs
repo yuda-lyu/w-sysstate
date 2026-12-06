@@ -79,4 +79,21 @@ describe('judgeStale 逾時判定', function() {
         assert.throws(() => judgeStale([], { now: () => 'bad' }), /^Error: invalid opt\.now: must return a valid Date or milliseconds$/)
     })
 
+    //R-SS-08(V4、O1): opt須為一般物件; 類別實例與Object.create(原型)非一般物件(修前: 各鍵靜默全取預設, staleMin失效而全部不判)
+    class Cfg {
+        constructor() {
+            this.staleMin = 15
+            this.now = now
+        }
+    }
+    it('opt為類別實例或Object.create(原型)者即無效(非一般物件): 同步拋錯(修前: staleMin失效, 一般物件為逾時而類別實例為未逾時); 無原型之物件與帶偽標籤之一般物件仍有效', function() {
+        let items = [{ time: ago(20 * 60) }]
+        assert.deepStrictEqual(judgeStale(items, { staleMin: 15, now }).map((r) => r.stale), [true], '一般物件為逾時')
+        for (let [i, v] of [new Cfg(), Object.create({ staleMin: 15, now }), Object.create(new Cfg())].entries()) {
+            assert.throws(() => judgeStale(items, v), /^Error: invalid opt: must be an object$/, `case ${i}`)
+        }
+        assert.deepStrictEqual(judgeStale(items, Object.assign(Object.create(null), { staleMin: 15, now })).map((r) => r.stale), [true])
+        assert.deepStrictEqual(judgeStale(items, { [Symbol.toStringTag]: 'Array', staleMin: 15, now }).map((r) => r.stale), [true])
+    })
+
 })

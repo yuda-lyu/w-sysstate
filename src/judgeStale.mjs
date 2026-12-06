@@ -1,4 +1,5 @@
 import isobj from 'wsemi/src/isobj.mjs'
+import isstr from 'wsemi/src/isstr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
@@ -15,7 +16,7 @@ let isPosNum = (v) => isenum(v, { gt: 0 })
  * 同一群組(opt.getGroup回傳相同字串)之各項以群組內最新之時間判定、結果相同: 適用於一個程序依序處理多個子項(如多站)而前項耗時時後項暫不更新,
  * 逐項判定會誤報; 程序掛住時全部子項皆不更新, 照樣判得出. 未給getGroup或其回傳非字串者各項自成一組
  *
- * items為必須參數, 非陣列即同步拋錯; opt非一般物件(undefined、null除外)即同步拋錯; opt各鍵給了而非預期者視為未給、改用預設(opt.debug為true時另輸出警告, 不含傳入之值)
+ * items為必須參數, 非陣列即同步拋錯; opt非一般物件(undefined、null除外; 類別實例與Object.create(原型)者不是)即同步拋錯; opt各鍵給了而非預期者視為未給、改用預設(opt.debug為true時另輸出警告, 不含傳入之值)
  *
  * @param {Array} items 輸入各項陣列(一般為各狀態物件; 非物件之項以{ value: 項 }輸出), 必須給定
  * @param {Object} [opt={}] 輸入設定物件, 預設{}
@@ -83,7 +84,7 @@ function judgeStale(items, opt = {}) {
     //keys與各群組最新時間
     let keys = arr.map((it, i) => {
         let g = getGroup(it)
-        return typeof g === 'string' ? `g:${g}` : `i:${i}`
+        return isstr(g) ? `g:${g}` : `i:${i}`
     })
     let kpNewest = {}
     arr.forEach((it, i) => {

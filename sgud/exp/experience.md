@@ -39,3 +39,17 @@
 2. **改前的字串在超出 0000～9999 年時本來就讀不回**(`Date.parse` 得 NaN),只是非空,故上列語意問題不曾出現.
 3. **`getTimezoneOffset()` 對含秒之偏移捨去秒**:舊版以其組位移、時刻欄用本地真實牆鐘,回讀差可達 59 秒;`date2str` 取最接近之整分並讓時刻欄依該位移換算.差異只出現在偏移含秒之時刻,且依 ICU 資料(Asia/Taipei 之地方平時為整分,Asia/Tokyo、Asia/Kathmandu 含秒);測試之預期值以子行程回傳之實際偏移秒數推得,不手寫.
 4. **Git Bash 之 `TZ=<名> node` 未生效**(取到主機時區);時區探測一律由 node `spawnSync` 帶 `env.TZ`,並印出 `getTimezoneOffset()` 確認.
+
+## 六、輸入檢測與讀寫失敗政策(2026-12-06,第 916 項,wsemi 1.9.104)
+
+1. **寫入目標之 opt 與一般 opt 不同政策**:一般 opt 給了而非預期者視為未給(K3),但 `opt.fn` 決定寫哪個檔——退回預設 `state.json` 會靜默改寫同資料夾他任務之狀態檔,`..\x.json` 則寫到資料夾外.故給了而無效即拋錯,判定交 wsemi `chkPath(…, { segment: true })`,不自寫.
+2. **「修前紅」之測試不得真的對修前碼寫出危險之檔名**:修前碼會照寫(`CON`、`nul.json`、`.`、`..`),無效檔名之測試分兩類——只斷言拋錯者可含裝置名;需斷言「沒有寫出任何檔」者只用不會傷害環境之檔名(含分隔字元、控制字元).
+3. **非同步回呼之 reject 要測「晚到」**:`onChange` 於寫檔當下已 reject 與數個事件迴圈輪次之後才 reject,未處理之 rejection 出現之時點不同;測試以 `test/tools/unhandled.mjs` 之 `collectUnhandled(fn)`(掛 `unhandledRejection`、讓出兩次 `setImmediate`、依原因去重)收集,以回呼自己發出之信號(promise)等候晚到之 reject,不以 `sleep` 猜.
+4. **`resolveReason` 回傳 Promise 時只在 `ispm` 才 `await`**:同步回傳值不經 `await`,使寫入時點(微任務順序)不變;一律 `await` 會讓既有同步呼叫序列於 `round` 內多讓出一次,有以時序斷言之使用端可察覺.修前行為是把 Promise 字串化為 `[object Promise]` 寫入狀態檔.
+5. **讀取失敗之政策只認 `ENOENT` 為不存在**:損毀之 JSON 仍自空狀態起算(載明行為不變);`EBUSY`、`EACCES`、`EIO`、`EISDIR` 等拋錯而不寫檔,否則暫時之錯誤被當成不存在,告警之已通知事項被重複通知並覆寫.測試用注入 fs 之 Core 版本,逐一餵各錯誤碼與非 Error 之拋出值(字串、`null`);判定函數對拋出值之讀取亦須自己包 `try`(`err.code` 之存取可能拋錯).讀取類之公開函數(`read()`、`readSysstate`、`isDue`)仍回 `{}`.
+6. **wsemi 讀取器代換自寫檢查前,先以語料證等價**:`rd.int`、`rd.num` 對 51 個值(含 `'1e3'`、`' 5 '`、`-0`、`0x10`、`Infinity`、數字字串、包裝物件)與舊自寫判定逐值比對,唯一差異為 `-0`→`0`(不可觀察);`chkPath` 基本形與舊 `rdEstr` 以 20 個值比對一致.語料與比對指令寫進規則帳本,下次升 wsemi 可重跑.
+7. **對拍(新舊版輸出)之工具先以三種變異自驗**:多寫一檔、少寫一檔、改一個數字,皆須判為不同,才採信「0 處不同」.本輪對拍涵蓋紀錄器(預設值、全選項、數字字串、自訂 `fn`、`onChange`、損毀狀態檔)、告警(重寄、原型屬性名 key、`resolveReason` 各形、`isDue`)與 `judgeStale`.
+8. **本套件有 eslint(根目錄 `.eslintrc.js`,standard、縮排 4、`object-curly-newline`、`promise/param-names`)**:新增或改寫之 `src`、測試於完成前以 `node_modules/.bin/eslint --no-ignore <檔…>` 檢查,與改前複本比較,新增錯誤須為 0(本輪新測試首跑 14 個格式錯誤:物件之大括號須換行、`new Promise` 之首參數須名為 `resolve` 或 `_resolve`).
+9. **類別實例之 opt 改為拒收屬行為改變**:原先 `opt` 為類別實例時其自有鍵可讀、繼承欄位讀不到;現在同步 throw.寫進 README〈Breaking changes〉,並以「類別實例」「`Object.create(原型)`」各一案測.
+10. **被本套件吞掉拋錯之回呼(`onChange`、`resolveReason` 等),斷言不能寫在回呼內**:回呼內 `assert` 失敗只會被忽略(同步拋錯被 `try/catch`、reject 被 `pmConvertResolve` 吞掉),測試照綠;回呼內只記錄(如 `types.push([typeof n, typeof p])`),回呼外再斷言(外審指出)。
+11. **「某函數維持寬鬆」要有守住它之案**:`readSysstate`(讀取類)若被誤改為嚴格讀取,寫入類之各案皆不轉紅;補〈readSysstate(讀取類)〉案(不存在、路徑為目錄、損毀皆回 `{}`),並以「改用 `readJsonStrict`」之變異驗其轉紅。

@@ -9,6 +9,7 @@ import WSysstate from '../src/WSysstate.mjs'
 import readSysstate from '../src/readSysstate.mjs'
 import judgeStale from '../src/judgeStale.mjs'
 import WSysstateAlarm from '../src/WSysstateAlarm.mjs'
+import { collectUnhandled } from './tools/unhandled.mjs'
 
 let T = path.resolve('./test/_tmp/recorder')
 let iso = (d) => d.toISOString()
@@ -292,10 +293,10 @@ describe('WSysstate 狀態紀錄器', function() {
         //undefined、null視為未給
         assert.strictEqual(WSysstate(`${T}/v4n`, null).fp, path.join(`${T}/v4n`, 'state.json'))
 
-        //各鍵非預期: fn、nErrKeep、errSep、errMsgMaxLen、nHistory、detectInterrupted、stateSkip、keepExtras、pretty皆改用預設
+        //各鍵非預期: nErrKeep、errSep、errMsgMaxLen、nHistory、detectInterrupted、stateSkip、keepExtras、pretty、onChange皆改用預設(fn為寫入目標, 給了而無效即拒絕, 見〈opt.fn〉案)
         getOptReader.resetWarned()
         let logs = []
-        let bad = { fn: 5, nErrKeep: 'x9', errSep: 7, errMsgMaxLen: -1, nHistory: 1.5, detectInterrupted: 'n', stateSkip: '', keepExtras: 'y', pretty: 1, onChange: 'z' }
+        let bad = { nErrKeep: 'x9', errSep: 7, errMsgMaxLen: -1, nHistory: 1.5, detectInterrupted: 'n', stateSkip: '', keepExtras: 'y', pretty: 1, onChange: 'z' }
         let c = mk('k3', { ...bad, debug: true, funLog: (msg) => logs.push(msg) })
         assert.strictEqual(path.basename(c.ss.fp), 'state.json')
         c.ss.begin({ a: 1 })
@@ -320,6 +321,190 @@ describe('WSysstate 狀態紀錄器', function() {
         n.ss.error('cc')
         n.ss.end()
         assert.strictEqual(n.file().errMsg, 'bbbbb...')
+    })
+
+    //R-SS-08(寫入目標之路徑opt, 輸入參數之檢測機制§11): opt.fn決定寫入之檔, 給了而無效即拒絕; 依K3改用預設會靜默改寫同夾他任務之state.json
+    let RE_FN = /^Error: invalid opt\.fn: must be a single file name \(no path separators, not '\.' or '\.\.', no control characters or <>:"\|\?\*, no trailing dot or space, not a Windows reserved device name\)$/
+    let badFn = ['', 5, true, [], {}, ['a.json'], () => 'a.json', 'a/b.json', 'a\\b.json', '..\\x.json', '../x.json', '.', '..', 'a\0b', 'CON', 'nul.json', 'x.json.', 'x.json ', 'a:b.json', 'a?.json', 'C:\\x.json']
+
+    it('opt.fn為寫入目標之檔名: 給了而無效(空字串、非字串、含路徑分隔字元、.、..、保留裝置名、含NUL等)即同步拋錯, 先於寫檔, 訊息不含傳入之值', function() {
+        for (let [i, v] of [...badFn, revoked()].entries()) {
+            assert.throws(() => WSysstate(`${T}/fn-throw`, { fn: v }), RE_FN, `case ${i}`)
+        }
+        assert.strictEqual(fs.existsSync(`${T}/fn-throw`), false, '拋錯先於寫檔')
+        //V20: 訊息不含傳入之值
+        assert.throws(() => WSysstate(`${T}/fn-throw`, { fn: '..\\SECRET-x.json' }), (err) => {
+            assert.ok(RE_FN.test(`${err.name}: ${err.message}`) && !err.message.includes('SECRET'), '訊息不含傳入之值')
+            return true
+        })
+        //opt.debug為true時亦不警告(嚴格讀取不警告, 直接拋錯)
+        let logs = []
+        assert.throws(() => WSysstate(`${T}/fn-throw`, { fn: '', debug: true, funLog: (m) => logs.push(m) }), RE_FN)
+        assert.deepStrictEqual(logs, [])
+    })
+
+    it('opt.fn無效時不改寫同夾他任務之state.json, 也不寫到資料夾外或子資料夾(修前: 空字串、非字串改用state.json, ..\\x.json寫到上一層)', function() {
+        let fd = `${T}/fn-harm/in`
+        fs.mkdirSync(fd, { recursive: true })
+        let other = '{"state":"done","nRun":7,"owner":"other-task"}'
+        fs.writeFileSync(`${fd}/state.json`, other)
+        //只取不涉及裝置名或目錄本身之值(修前版會真的寫入)
+        let vs = ['', 5, true, [], {}, ['a.json'], () => 'a.json', 'a\0b', '..\\x.json', '../x.json', 'a/b.json', 'a\\b.json']
+        for (let [i, v] of vs.entries()) {
+            try {
+                WSysstate(fd, { fn: v, now: () => t0, formatTime: iso }).begin({ by: 'm1' })
+            }
+            catch (err) {}
+            assert.strictEqual(fs.readFileSync(`${fd}/state.json`, 'utf8'), other, `case ${i}: 同夾他任務之state.json不得被改寫`)
+        }
+        assert.deepStrictEqual(fs.readdirSync(fd), ['state.json'], '資料夾內無他檔、無子資料夾')
+        assert.deepStrictEqual(fs.readdirSync(`${T}/fn-harm`), ['in'], '資料夾外無檔')
+    })
+
+    it('opt.fn為單一檔名(含中文、空白、無副檔名、點開頭)照常寫入該檔; null、undefined為未給(預設state.json)', function() {
+        let fd = `${T}/fn-ok`
+        let names = ['job-1.json', 'a b.json', '狀態.json', 'state', '.state.json', 'x.json.bak']
+        for (let n of names) {
+            let ss = WSysstate(fd, { fn: n, now: () => t0, formatTime: iso })
+            assert.strictEqual(path.basename(ss.fp), n)
+            ss.begin({ n })
+        }
+        for (let v of [undefined, null]) {
+            assert.strictEqual(path.basename(WSysstate(fd, { fn: v }).fp), 'state.json')
+        }
+        assert.deepStrictEqual(fs.readdirSync(fd).sort(), [...names].sort())
+        assert.strictEqual(JSON.parse(fs.readFileSync(`${fd}/狀態.json`, 'utf8')).n, '狀態.json')
+    })
+
+    //R-SS-08(V4、O1): opt與inp須為一般物件; 類別實例與Object.create(原型)非一般物件, 修前過檢測後各鍵靜默全取預設(opt)或附加欄位被丟棄(inp)
+    class Cfg {
+        constructor() {
+            this.fn = 'x.json'
+            this.nHistory = 2
+        }
+    }
+    class Extra {
+        constructor() {
+            this.a = 1
+        }
+    }
+    it('opt為類別實例或Object.create(原型)者即無效(非一般物件): 同步拋錯且不寫檔(修前: 各鍵靜默全取預設, 寫到state.json)', function() {
+        for (let [i, v] of [new Cfg(), Object.create({ fn: 'x.json' }), Object.create(new Cfg())].entries()) {
+            assert.throws(() => WSysstate(`${T}/m2`, v), /^Error: invalid opt: must be an object$/, `case ${i}`)
+        }
+        assert.strictEqual(fs.existsSync(`${T}/m2`), false)
+        //無原型之物件與帶偽標籤(Symbol.toStringTag)之一般物件仍為一般物件
+        assert.strictEqual(path.basename(WSysstate(`${T}/m2`, Object.create(null)).fp), 'state.json')
+        assert.strictEqual(path.basename(WSysstate(`${T}/m2`, { [Symbol.toStringTag]: 'Array', fn: 'y.json' }).fp), 'y.json')
+    })
+
+    it('inp為類別實例或Object.create(原型)者即無效: 同步拋錯, 不寫檔, fail不記錄錯誤(修前: 附加欄位被丟棄而回成功)', function() {
+        let c = mk('m2inp')
+        c.ss.begin({ a: 1 })
+        let before = c.raw()
+        for (let v of [new Extra(), Object.create({ a: 1 }), Object.create(new Extra())]) {
+            for (let f of [() => c.ss.begin(v), () => c.ss.update(v), () => c.ss.end(v), () => c.ss.skip('r', v), () => c.ss.fail('e-inp', v)]) {
+                assert.throws(f, /^Error: invalid inp: must be an object$/)
+            }
+        }
+        assert.ok(c.raw().equals(before), '狀態檔不變')
+        assert.deepStrictEqual(c.ss.getRound(), { nErr: 0, errMsgs: [], running: true })
+        //無原型之物件與帶偽標籤之一般物件仍有效, 附加欄位寫入
+        c.ss.update(Object.assign(Object.create(null), { b: 2 }))
+        assert.strictEqual(c.file().b, 2)
+        c.ss.update({ [Symbol.toStringTag]: 'Array', c: 3 })
+        assert.strictEqual(c.file().c, 3)
+    })
+
+    //M8: onChange之回傳為Promise而reject時, 不得成為未處理之rejection(JSDoc載其拋錯忽略)
+    it('onChange為async函數或回傳Promise而reject(含延後reject、reject為null): 不成為未處理之rejection, 寫入與回呼之引數照常', async function() {
+        let nCall = 0
+        let types = [] //回呼內之斷言會被本套件之錯誤忽略而無法使測試失敗, 故只記錄, 回呼外再斷言
+        let sigs = [] //延後reject者之完成訊號: 以事件(而非固定時間)確定reject已發生才收集
+        let mkOn = (f) => (n, p) => {
+            nCall++
+            types.push([typeof n, typeof p]) //(next, prev)之副本
+            return f(n, p)
+        }
+        let fs1 = [
+            async() => {
+                throw new Error('a-rej')
+            },
+            () => Promise.reject(new Error('p-rej')),
+            () => Promise.reject(null),
+            () => new Promise((_resolve, reject) => {
+                sigs.push(new Promise((resolve) => {
+                    setTimeout(() => {
+                        reject(new Error('late-rej'))
+                        resolve()
+                    }, 1)
+                }))
+            }),
+        ]
+        let got = await collectUnhandled(async() => {
+            for (let [i, f] of fs1.entries()) {
+                let c = mk(`oc${i}`, { onChange: mkOn(f) })
+                c.ss.begin()
+                c.ss.end()
+                assert.strictEqual(c.file().state, 'done')
+                await Promise.all(sigs)
+            }
+        })
+        assert.deepStrictEqual(got, [], '不得有未處理之rejection')
+        assert.strictEqual(nCall, 8, '每次寫入皆呼叫onChange')
+        assert.deepStrictEqual(types, Array(8).fill(['object', 'object']), '回呼收到(next, prev)兩個物件')
+    })
+
+    //M8: 自訂formatTime回傳非字串或空字串, 其值寫入時間欄(告警之since、notifiedAt、lastFailAt亦同; notifiedAt非字串即永被視為未通知而每輪重寄、無恢復通知)
+    it('自訂formatTime回傳非非空字串(數字、空字串、null、undefined、Date、物件、布林)即於使用時拋錯, 先於寫檔; 自訂函數之拋錯照原樣傳出', function() {
+        for (let [i, v] of [12345, '', null, undefined, new Date(t0), {}, true].entries()) {
+            let c = mk(`ft${i}`, { formatTime: () => v })
+            for (let f of [() => c.ss.begin(), () => c.ss.update(), () => c.ss.end(), () => c.ss.skip('r'), () => c.ss.fail('e')]) {
+                assert.throws(f, /^Error: invalid opt\.formatTime: must return a non-empty string$/, `case ${i}`)
+            }
+            assert.strictEqual(fs.existsSync(c.ss.fp), false, '拋錯先於寫檔')
+        }
+        let c = mk('ft-own', {
+            formatTime: () => {
+                throw new Error('mine')
+            },
+        })
+        assert.throws(() => c.ss.begin(), /^Error: mine$/)
+    })
+
+    //ST4: 整數類opt(rd.int)與舊寫法Number(rd(...iseint...))之結果相同(只差-0, 不可觀察); 預期值取自修前版之實測
+    it('整數類opt之各種值(數字字串、前後空白、科學記號、非整數、進位字首、全形與阿拉伯數字、包裝物件等): 有效者轉換後使用、其餘改用預設(K3、K4、K7)', function() {
+        let valid5 = [5, '5', ' 5 ', '+5', '5.0', '5e0', '0005', '\t5\n', '5.']
+        let invalid = [undefined, null, 0, -0, '0', '-0', 5.5, -5, '0x5', '0b101', '', ' ', 'Infinity', '٥', '５', '5_0', true, false, [5], ['5'], {}, new Number(5), 5n, () => 5, Symbol('s'), '1e400', '.5', '--5', 2 ** 53, 1e21, '9007199254740993', NaN, Infinity] // eslint-disable-line no-new-wrappers
+        let cases = [...valid5.map((v) => [v, 5]), ['1e1', 10], [1e1, 10], ...invalid.map((v) => [v, 3])]
+        let nValid = 0
+        for (let [i, [v, nExp]] of cases.entries()) {
+            let c = mk('k4', { nErrKeep: v })
+            c.ss.begin()
+            for (let k = 0; k < 12; k++) {
+                c.ss.error(`e${k}`)
+            }
+            c.ss.end()
+            assert.strictEqual(c.file().errMsg.split('; ').length, nExp, `case ${i}`)
+            nValid += nExp === 3 ? 0 : 1
+        }
+        assert.strictEqual(nValid, valid5.length + 2, '有效者(轉換結果不同於預設3)之案數')
+        //min為0之鍵(nHistory): 0與'0'有效(不保留), 其餘如上
+        let h = mk('k4h', { nHistory: '2' })
+        for (let k = 0; k < 4; k++) {
+            h.ss.begin()
+            h.ss.end()
+        }
+        assert.strictEqual(h.file().history.length, 2)
+    })
+
+    //ST2: stateSkip(非空字串且不含NUL)之判定同wsemi chkPath基本款
+    it('stateSkip: 非空字串(含空白字串)有效, 空字串、含NUL、非字串改用預設skipped', function() {
+        for (let [v, exp] of [[' ', ' '], ['x', 'x'], ['跳過', '跳過'], ['', 'skipped'], ['a\0b', 'skipped'], [5, 'skipped'], [null, 'skipped'], [revoked(), 'skipped']]) {
+            let c = mk('st2', { stateSkip: v })
+            c.ss.skip('r')
+            assert.strictEqual(c.file().state, exp)
+        }
     })
 
 })
