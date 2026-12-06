@@ -147,9 +147,9 @@ nRun(已結束之輪數)、nFail(連續失敗之輪數, 成功之輪歸零)、nF
 skipReason(略過之輪)、history(opt.nHistory&gt;0時之最近各輪摘要), 以及呼叫端每次寫入所給之附加欄位(置於頂層, 每次寫入以本次所給者為準, 原樣寫入)</p>
 <p>錯誤訊息與略過理由(errMsg、skipReason、history[].errMsg、getRound().errMsgs)來自呼叫端, 寫入前經wsemi maskDiagText遮憑證(網址帳密、password=等鍵值、Bearer; 只遮憑證)</p>
 <p>寫入一律原子(wsemi fsWriteTextAtomic: 同資料夾暫存檔加改名; 改名遇占用類錯誤EPERM、EBUSY、EACCES重試opt.retries次, 其餘錯誤立即停止; 失敗拋錯、目標檔維持原內容、不留暫存檔);
-讀取遇不存在或損毀即自空狀態起算; 不處理多行程同時寫同一狀態檔(呼叫端以執行鎖互斥)</p>
-<p>輸入之檢測: fdState為必須參數, 無效即同步拋錯; opt非一般物件(undefined、null除外)即同步拋錯; opt各鍵給了而非預期者視為未給、改用預設(opt.debug為true時另輸出警告, 不含傳入之值);
-各方法之inp為可省略之附加欄位物件, 給了而非一般物件即同步拋錯且不寫檔; error、fail、skip之訊息可為任意值(Error取message, 字串原樣, 其餘序列化)</p></li></ul></dd>
+寫入前讀前次之狀態: 檔案不存在(ENOENT)或內容損毀即自空狀態起算; 其餘讀取錯誤(如EBUSY、EACCES、EIO)拋錯而不寫檔(否則暫時之錯誤會被當成「不存在」, 隨後之寫入使計數歸零); read()為讀取類, 讀不到仍回{}; 不處理多行程同時寫同一狀態檔(呼叫端以執行鎖互斥)</p>
+<p>輸入之檢測: fdState為必須參數, 無效即同步拋錯; opt須為一般物件(undefined、null除外; 類別實例與Object.create(原型)者不是), 否則同步拋錯; opt各鍵給了而非預期者視為未給、改用預設(opt.debug為true時另輸出警告, 不含傳入之值), 唯opt.fn為寫入目標, 給了而非單一檔名即同步拋錯;
+各方法之inp為可省略之附加欄位物件, 給了而非一般物件(同opt之判定)即同步拋錯且不寫檔; error、fail、skip之訊息可為任意值(Error取message, 字串原樣, 其餘序列化)</p></li></ul></dd>
     
 
     
@@ -385,7 +385,7 @@ console.log(s.state, s.nFail)
                 </td>
             
 
-            <td class="description last"><p>輸入狀態檔名非空字串, 預設'state.json'</p></td>
+            <td class="description last"><p>輸入狀態檔名, 須為單一檔名(非空字串, 不含路徑分隔字元與&lt;&gt;:&quot;|?*、控制字元, 不為.與..、不為Windows保留裝置名如CON與NUL、尾端非點或空白; 判定同wsemi chkPath之segment), 預設'state.json'; 寫入目標, 給了而無效即同步拋錯(不改用預設, 否則會改寫同資料夾他任務之狀態檔), undefined、null為未給</p></td>
         </tr>
 
     
@@ -743,7 +743,7 @@ console.log(s.state, s.nFail)
                 </td>
             
 
-            <td class="description last"><p>輸入時間轉字串函數(傳入Date之副本, 改寫之不影響durationMs), 預設wsemi date2str之本地時間ISO 8601含時區位移(如'2026-11-29T22:45:13+08:00'); 預設格式寫出之本地時間年份限0000~9999, 超出時各寫入方法拋錯'invalid time: must be within years 0000~9999 for the default opt.formatTime'而不寫檔(只有注入之時鐘可達)</p></td>
+            <td class="description last"><p>輸入時間轉字串函數(傳入Date之副本, 改寫之不影響durationMs), 回傳須為非空字串, 否則使用時拋錯'invalid opt.formatTime: must return a non-empty string'而不寫檔; 預設wsemi date2str之本地時間ISO 8601含時區位移(如'2026-11-29T22:45:13+08:00'); 預設格式寫出之本地時間年份限0000~9999, 超出時各寫入方法拋錯'invalid time: must be within years 0000~9999 for the default opt.formatTime'而不寫檔(只有注入之時鐘可達)</p></td>
         </tr>
 
     
@@ -863,7 +863,7 @@ console.log(s.state, s.nFail)
                 </td>
             
 
-            <td class="description last"><p>輸入每次寫入後之回調(next, prev), 兩者皆為副本, 其拋錯忽略, 預設null</p></td>
+            <td class="description last"><p>輸入每次寫入後之回調(next, prev), 兩者皆為副本, 其拋錯忽略(async函數或回傳Promise者其reject亦忽略, 不成為未處理之rejection; 不等待其完成), 預設null</p></td>
         </tr>
 
     
@@ -977,7 +977,7 @@ console.log(s.state, s.nFail)
 <dl>
     <dt>
         <div class="param-desc usertext">
-        <p>fdState無效時throw Error('invalid fdState: must be a non-empty string')(含NUL為'invalid fdState: must not contain a NUL character'); opt非一般物件時throw Error('invalid opt: must be an object')</p>
+        <p>fdState無效時throw Error('invalid fdState: must be a non-empty string')(含NUL為'invalid fdState: must not contain a NUL character'); opt非一般物件時throw Error('invalid opt: must be an object'); opt.fn給了而非單一檔名時throw Error('invalid opt.fn: must be a single file name (…)'); 各方法之inp非一般物件時throw Error('invalid inp: must be an object'); 自訂formatTime回傳非非空字串時throw Error('invalid opt.formatTime: must return a non-empty string')</p>
         </div>
     </dt>
     <dd></dd>
@@ -1007,7 +1007,7 @@ console.log(s.state, s.nFail)
         
 <div class="param-desc">
     <p>回傳紀錄器物件 { fp, begin(inp), update(inp), error(msg), end(inp), fail(errMsg, inp), skip(reason, inp), read(), getRound() }:
-begin、update、end、fail、skip寫檔並回傳所寫之狀態物件(寫檔失敗拋錯); error記錄本輪一則錯誤(不寫檔)並回傳本輪錯誤則數; read回傳整理後之狀態(不存在或損毀為{}); getRound回傳{ nErr, errMsgs, running }</p>
+begin、update、end、fail、skip寫檔並回傳所寫之狀態物件(寫檔失敗或讀前次狀態遇非ENOENT之錯誤拋錯); error記錄本輪一則錯誤(不寫檔)並回傳本輪錯誤則數; read回傳整理後之狀態(不存在、讀不到或損毀為{}); getRound回傳{ nErr, errMsgs, running }</p>
 </div>
 
 
@@ -1054,7 +1054,9 @@ begin、update、end、fail、skip寫檔並回傳所寫之狀態物件(寫檔失
 <li>寄送之內容格式(標題、收件人)由呼叫端於send內決定; 無法寄送(如未設收件人)時呼叫端傳send為null, 事項保留待通知</li>
 <li>事項之key為識別字原樣保存(任意非空字串, 與物件原型屬性同名如'<strong>proto</strong>'、'constructor'、'toString'者亦同; 勿放入憑證); 其餘字串欄位(title、detail等)、恢復理由與round回傳之err經wsemi maskDiagText遮憑證後才保存或回傳; 非字串欄位原樣</li>
 <li>1.0.8(含)以前以原型屬性名為key之事項缺since且永不恢復('<strong>proto</strong>'則完全未保存); 升版後卡住者照常處理(不成立時, 已通知者恢復、未通知者靜默移除), 該等版本寫下之事項不補造since</li>
-<li>round之issues為必須參數: 非陣列、或任一事項非一般物件或缺非空字串key時reject且不讀寫狀態檔(本輪不評估; 避免漏傳或錯傳事項而誤判恢復)</li>
+<li>round之issues為必須參數: 非陣列、或任一事項非一般物件(類別實例與Object.create(原型)者不是)或缺非空字串key時reject且不讀寫狀態檔(本輪不評估; 避免漏傳或錯傳事項而誤判恢復)</li>
+<li>round讀前次之狀態: 檔案不存在(ENOENT)或內容損毀即自空狀態起算; 其餘讀取錯誤(如EBUSY、EACCES、EIO)reject而不寫檔、不呼叫send(否則暫時之錯誤會被當成「不存在」, 已通知之事項被重複通知並覆寫); read()與isDue()為讀取類, 讀不到仍回{}與視為到期</li>
+<li>resolveReason回傳Promise(如async函數)者, round等其完成後取其值為理由(reject視同拋錯, 理由為recovered; 永不完成者使round不結束, 時限由呼叫端自設, 同send); 回傳同步值者不經await</li>
 <li>寫入一律原子(同WSysstate); 不處理多行程同時寫同一狀態檔, 同一行程內亦勿並行呼叫round(前一輪resolve後再呼叫)</li>
 </ul></li></ul></dd>
     
@@ -1062,7 +1064,7 @@ begin、update、end、fail、skip寫檔並回傳所寫之狀態物件(寫檔失
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSysstateAlarm.mjs.html">WSysstateAlarm.mjs</a>, <a href="WSysstateAlarm.mjs.html#line50">line 50</a>
+        <a href="WSysstateAlarm.mjs.html">WSysstateAlarm.mjs</a>, <a href="WSysstateAlarm.mjs.html#line52">line 52</a>
     </li></ul></dd>
     
 
@@ -1445,7 +1447,7 @@ if (al.isDue(60 * 1000)) {
                 </td>
             
 
-            <td class="description last"><p>輸入時間轉字串函數(傳入Date之副本, 改寫之不影響寄送節流), 預設wsemi date2str之本地時間ISO 8601含時區位移; 預設格式寫出之本地時間年份限0000~9999, 超出時round之Promise reject且不寫檔(只有注入之時鐘或round之now可達)</p></td>
+            <td class="description last"><p>輸入時間轉字串函數(傳入Date之副本, 改寫之不影響寄送節流), 回傳須為非空字串, 否則round之Promise reject('invalid opt.formatTime: must return a non-empty string')且不寫檔(其值寫入since、notifiedAt等欄位, 非字串之notifiedAt會使事項每輪重寄且無恢復通知), 預設wsemi date2str之本地時間ISO 8601含時區位移; 預設格式寫出之本地時間年份限0000~9999, 超出時round之Promise reject且不寫檔(只有注入之時鐘或round之now可達)</p></td>
         </tr>
 
     
@@ -1630,8 +1632,8 @@ if (al.isDue(60 * 1000)) {
 <div class="param-desc">
     <p>回傳 { fp, read(), isDue(minMs, now), round(issues, opt) }: read回傳狀態(不存在或損毀為{});
 isDue回傳距前次評估是否已達minMs毫秒(minMs預設0、now預設opt.now, 非預期者改用預設);
-round回傳Promise, resolve { sent, reason, toNotify, recovers, nActive, err }(reason為'nothing'、'no-sender'、'retry-wait'、'send-failed'或'sent'), round之opt可給now(Date或毫秒數)、send(async({ toNotify, recovers })回傳true代表成功, null為無法寄送)、resolveReason((key, item)回傳字串, 預設'recovered')、debug、funLog;
-issues或round之opt無效、寫檔失敗時reject Error</p>
+round回傳Promise, resolve { sent, reason, toNotify, recovers, nActive, err }(reason為'nothing'、'no-sender'、'retry-wait'、'send-failed'或'sent'), round之opt可給now(Date或毫秒數)、send(async({ toNotify, recovers })回傳true代表成功, null為無法寄送)、resolveReason((key, item)回傳字串或Promise, 預設'recovered')、debug、funLog;
+issues或round之opt無效、讀前次狀態遇非ENOENT之錯誤、寫檔失敗時reject Error</p>
 </div>
 
 
@@ -1674,7 +1676,7 @@ issues或round之opt無效、寫檔失敗時reject Error</p>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSysstateAlarmCore.mjs.html">WSysstateAlarmCore.mjs</a>, <a href="WSysstateAlarmCore.mjs.html#line47">line 47</a>
+        <a href="WSysstateAlarmCore.mjs.html">WSysstateAlarmCore.mjs</a>, <a href="WSysstateAlarmCore.mjs.html#line49">line 49</a>
     </li></ul></dd>
     
 
@@ -1924,7 +1926,7 @@ issues或round之opt無效、寫檔失敗時reject Error</p>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSysstateCore.mjs.html">WSysstateCore.mjs</a>, <a href="WSysstateCore.mjs.html#line40">line 40</a>
+        <a href="WSysstateCore.mjs.html">WSysstateCore.mjs</a>, <a href="WSysstateCore.mjs.html#line42">line 42</a>
     </li></ul></dd>
     
 
@@ -2171,13 +2173,13 @@ issues或round之opt無效、寫檔失敗時reject Error</p>
     <dd class="tag-description"><ul class="dummy"><li><p>判定逾時(狀態久未更新): 對各項依門檻判斷最後更新時間距今是否過久, 回傳加上staleMin與stale之新陣列(不改動輸入)</p>
 <p>同一群組(opt.getGroup回傳相同字串)之各項以群組內最新之時間判定、結果相同: 適用於一個程序依序處理多個子項(如多站)而前項耗時時後項暫不更新,
 逐項判定會誤報; 程序掛住時全部子項皆不更新, 照樣判得出. 未給getGroup或其回傳非字串者各項自成一組</p>
-<p>items為必須參數, 非陣列即同步拋錯; opt非一般物件(undefined、null除外)即同步拋錯; opt各鍵給了而非預期者視為未給、改用預設(opt.debug為true時另輸出警告, 不含傳入之值)</p></li></ul></dd>
+<p>items為必須參數, 非陣列即同步拋錯; opt非一般物件(undefined、null除外; 類別實例與Object.create(原型)者不是)即同步拋錯; opt各鍵給了而非預期者視為未給、改用預設(opt.debug為true時另輸出警告, 不含傳入之值)</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="judgeStale.mjs.html">judgeStale.mjs</a>, <a href="judgeStale.mjs.html#line43">line 43</a>
+        <a href="judgeStale.mjs.html">judgeStale.mjs</a>, <a href="judgeStale.mjs.html#line44">line 44</a>
     </li></ul></dd>
     
 
@@ -2906,7 +2908,7 @@ console.log(s.state, s.nFail)
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 05 2026 16:29:20 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 07 2026 00:50:15 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
