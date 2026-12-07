@@ -8,8 +8,28 @@ A tool for recording the state of scheduled or batch jobs, judging staleness, an
 [![npm download](https://img.shields.io/npm/dm/w-sysstate.svg)](https://npmjs.org/package/w-sysstate) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-sysstate.svg)](https://www.jsdelivr.com/package/npm/w-sysstate)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-sysstate/global.html).
+## 定位
+排程與批次任務之狀態紀錄、逾時判定與告警事項狀態機
+
+## 何時用 / 不適用
+- 適用:排程或批次任務每輪記錄 running、done、error 與連續失敗次數
+- 適用:監看程式依狀態之最後更新時間判定任務是否停擺,可分群組判定
+- 適用:告警事項之去重、恢復通知與寄送失敗後之節流
+- 不適用:代為寄送通知(寄送通道與訊息內容由呼叫端提供),寄信請用 `w-email`
+- 不適用:逐行日誌請用 `w-syslog`
+- 不適用:多個行程同時寫同一狀態檔(呼叫端須自行加鎖)
+
+## API 一覽
+<!-- wpt:api:start files=WSysstate.mjs,judgeStale.mjs,WSysstateAlarm.mjs,readSysstate.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WSysstate | fdState, [opt], [opt.fn], [opt.nErrKeep], [opt.errSep], [opt.errMsgMaxLen], [opt.nHistory], [opt.detectInterrupted], [opt.stateSkip], [opt.keepExtras], [opt.now], [opt.formatTime], [opt.retries], [opt.pretty], [opt.onChange], [opt.debug], [opt.funLog] | 排程或批次任務之狀態紀錄器: 以一個json檔記錄任務目前之狀態與輪次統計, 供監看頁、逾時判定與告警使用 |
+| judgeStale | items, [opt], [opt.staleMin], [opt.getGroup], [opt.getTime], [opt.now], [opt.debug], [opt.funLog] | 判定逾時(狀態久未更新): 對各項依門檻判斷最後更新時間距今是否過久, 回傳加上staleMin與stale之新陣列(不改動輸入) |
+| WSysstateAlarm | fpState, [opt], [opt.nMissRecover], [opt.retryMs], [opt.nRecoverKeep], [opt.now], [opt.formatTime], [opt.retries], [opt.debug], [opt.funLog] | 告警事項之狀態機: 由呼叫端每輪給出「目前成立之事項」, 本函數負責去重、恢復判定、通知之時機與重試節流, 狀態存於一個json檔 |
+| readSysstate | fp | 讀取狀態檔(WSysstate所寫者): 不存在、讀不到、損毀或內容非物件時回{}; 保留欄位整理為合法值(計數非非負整數者為0, errMsg非字串者為'', history非陣列者移除), 其餘欄位原樣 |
+
+<!-- wpt:api:end -->
 
 ## Core
 > Three parts that can be used separately (Node.js only):
@@ -66,6 +86,43 @@ fs.rmSync(fd, { recursive: true, force: true })
 
 
 //node g.mjs
+```
+
+## 用法
+```alias
+import fs from 'fs'
+import WSysstate from 'w-sysstate'
+
+let fd = './_sysstate_example'
+fs.rmSync(fd, { recursive: true, force: true })
+
+//狀態紀錄器: 一輪為 begin → (update、error)* → end
+let ss = WSysstate(`${fd}/jobA`)
+ss.begin()
+ss.update({ fn: 'f1.csv' })
+ss.error(new Error('read f1.csv failed'))
+let s = ss.end()
+console.log('state', s.state, 'nFail', s.nFail, 'errMsg', s.errMsg)
+// => state error nFail 1 errMsg read f1.csv failed
+
+//逾時判定
+let rs = WSysstate.judgeStale([WSysstate.readSysstate(ss.fp)], { staleMin: 10, now: Date.now() + 11 * 60000 })
+console.log('stale', rs[0].stale)
+// => stale true
+
+//告警事項: send回傳true代表寄送成功
+let al = WSysstate.WSysstateAlarm(`${fd}/alarm/state.json`)
+let r = await al.round([{ key: 'fail:jobA', title: 'jobA failed', detail: s.errMsg }], {
+    send: async({ toNotify, recovers }) => {
+        console.log('send', toNotify.map((v) => v.key), recovers.length)
+        // => send [ 'fail:jobA' ] 0
+        return true
+    },
+})
+console.log('round', r.reason)
+// => round sent
+
+fs.rmSync(fd, { recursive: true, force: true })
 ```
 
 ## Usage
@@ -224,3 +281,6 @@ Fixes (no input change needed):
 ```alias
 npm test
 ```
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-sysstate/global.html).

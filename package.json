@@ -1,12 +1,13 @@
 {
   "name": "w-sysstate",
-  "version": "1.0.15",
+  "version": "1.0.16",
+  "description": "排程與批次任務之狀態紀錄、逾時判定與告警事項狀態機",
   "main": "dist/w-sysstate.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.106"
+    "wsemi": "^1.9.107"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.36"
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -22,7 +23,13 @@
     "state",
     "monitor",
     "alarm",
-    "node"
+    "node",
+    "scheduled-job",
+    "batch-job",
+    "staleness",
+    "排程",
+    "狀態紀錄",
+    "告警"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"
