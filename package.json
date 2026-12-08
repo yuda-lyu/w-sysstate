@@ -1,13 +1,13 @@
 {
   "name": "w-sysstate",
-  "version": "1.0.16",
+  "version": "1.0.17",
   "description": "排程與批次任務之狀態紀錄、逾時判定與告警事項狀態機",
   "main": "dist/w-sysstate.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.107"
+    "wsemi": "^1.9.108"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.37"
+    "w-package-tools": "^1.1.39"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
