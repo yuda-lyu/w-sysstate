@@ -1,10 +1,10 @@
 {
   "name": "w-sysstate",
-  "version": "1.0.21",
+  "version": "1.0.22",
   "description": "排程與批次任務之狀態紀錄、逾時判定與告警事項狀態機",
   "main": "dist/w-sysstate.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.112"
+    "wsemi": "^1.9.113"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.40"
