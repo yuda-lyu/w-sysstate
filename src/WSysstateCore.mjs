@@ -4,6 +4,7 @@ import dtpick from 'wsemi/src/dtpick.mjs'
 import strTruncate from 'wsemi/src/strTruncate.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import pmConvertResolve from 'wsemi/src/pmConvertResolve.mjs'
+import oo from 'wsemi/src/oo.mjs'
 import { chkPath, chkOpt, chkInp, maskText, getClock, rdInt, rdBool, rdFun, rdEstr, rdStr, rdFileName, rdFormatTime, readJson, readJsonStrict, normState, writeJson } from './_util.mjs'
 
 
@@ -103,7 +104,7 @@ function WSysstateCore(fdState, opt, fs) {
         writeJson(fp, next, { fs, retries, pretty })
         if (callOnChange !== null) {
             try {
-                callOnChange(JSON.parse(JSON.stringify(next)), JSON.parse(JSON.stringify(prev)))
+                callOnChange(oo(next), oo(prev))
             }
             catch (err) {}
         }

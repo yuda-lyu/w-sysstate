@@ -5,6 +5,7 @@ import isstr from 'wsemi/src/isstr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import ispm from 'wsemi/src/ispm.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import oo from 'wsemi/src/oo.mjs'
 import { chkPath, chkOpt, snapArr, maskText, isTimeVal, toDate, toMs, getClock, rdInt, rdFun, rdFormatTime, readJson, readJsonStrict, writeJson } from './_util.mjs'
 
 
@@ -123,7 +124,7 @@ function WSysstateAlarmCore(fpState, opt, fs) {
         let prev = readPrev()
 
         //active, pendingRecover
-        let active = Object.assign(Object.create(null), isobj(prev.active) ? JSON.parse(JSON.stringify(prev.active)) : {}) //對無原型之目標, 狀態檔之__proto__鍵照一般屬性寫入
+        let active = Object.assign(Object.create(null), isobj(prev.active) ? oo(prev.active) : {}) //對無原型之目標, 狀態檔之__proto__鍵照一般屬性寫入
         let pendingRecover = Array.isArray(prev.pendingRecover) ? [...prev.pendingRecover] : []
 
         //新事項與既有事項之更新
@@ -154,7 +155,7 @@ function WSysstateAlarmCore(fpState, opt, fs) {
                 continue //未曾通知者靜默移除
             }
             //恢復通知保留事項之欄位, 去內部計數nMiss; 須於呼叫resolveReason之前深複製: 回呼收到事項本身, 其於item上之增改未經遮罩, 亦可能無法序列化而使寫檔失敗, 不得帶入(a取自狀態檔之JSON值, 複製無損)
-            let fields = JSON.parse(JSON.stringify(a))
+            let fields = oo(a)
             delete fields.key
             delete fields.nMiss
             let reason = RECOVERED
