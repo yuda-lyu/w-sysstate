@@ -142,20 +142,20 @@
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>排程或批次任務之狀態紀錄器: 以一個json檔記錄任務目前之狀態與輪次統計, 供監看頁、逾時判定與告警使用</p>
 <p>一輪之生命週期為 begin → (update、error)* → end(或fail、skip); 狀態檔欄位:
-state('running'、'done'、'error'或opt.stateSkip)、time(最後寫入時間)、timeStart、timeEnd、durationMs(最近一輪)、
+state('running'、'done'、'error'或opt.stateSkip)、time(最後寫入時間)、timeMs(同一時刻之毫秒數, 供judgeStale判定, 不受opt.formatTime影響)、timeStart、timeEnd、durationMs(最近一輪; 進行中時timeEnd與durationMs仍為上一輪之值, 是否結束以state為準)、
 nRun(已結束之輪數)、nFail(連續失敗之輪數, 成功之輪歸零)、nFailTotal、timeLastOk、timeLastErr、errMsg(最近一輪失敗之摘要, 成功即清空)、
-skipReason(略過之輪)、history(opt.nHistory&gt;0時之最近各輪摘要), 以及呼叫端每次寫入所給之附加欄位(置於頂層, 每次寫入以本次所給者為準, 原樣寫入)</p>
-<p>錯誤訊息與略過理由(errMsg、skipReason、history[].errMsg、getRound().errMsgs)來自呼叫端, 寫入前經wsemi maskDiagText遮憑證(網址帳密、password=等鍵值、Bearer; 只遮憑證)</p>
-<p>寫入一律原子(wsemi fsWriteTextAtomic: 同資料夾暫存檔加改名; 改名遇占用類錯誤EPERM、EBUSY、EACCES重試opt.retries次, 其餘錯誤立即停止; 失敗拋錯、目標檔維持原內容、不留暫存檔);
-寫入前讀前次之狀態: 檔案不存在(ENOENT)或內容損毀即自空狀態起算; 其餘讀取錯誤(如EBUSY、EACCES、EIO)拋錯而不寫檔(否則暫時之錯誤會被當成「不存在」, 隨後之寫入使計數歸零); read()為讀取類, 讀不到仍回{}; 不處理多行程同時寫同一狀態檔(呼叫端以執行鎖互斥)</p>
+skipReason(略過之輪)、history(opt.nHistory&gt;0時之最近各輪摘要), 以及呼叫端每次寫入所給之附加欄位(置於頂層, 每次寫入以本次所給者為準, 原樣寫入; 值為函數者不寫入, 循環參照或BigInt者拋錯而不寫檔)</p>
+<p>錯誤訊息與略過理由(errMsg、skipReason、history[].errMsg、getRound().errMsgs)來自呼叫端, 寫入前經wsemi maskDiagText遮憑證(網址帳密、password=等鍵值、Bearer; 只遮憑證); 遮罩不截短文字(逾2000000字元者只留前段), errMsg之長度只由opt.errMsgMaxLen決定</p>
+<p>寫入一律原子(wsemi fsWriteTextAtomic: 同資料夾暫存檔加改名; 改名遇占用類錯誤EPERM、EBUSY、EACCES重試opt.retries次, 其餘錯誤立即停止; 失敗拋錯、目標檔維持原內容並清除暫存檔, 清除不掉者錯誤附leftovers〔{ fn, msg }陣列, 只含檔名〕);
+寫入前讀前次之狀態: 檔案不存在(ENOENT)或內容損毀即自空狀態起算(檔首之BOM不算損毀); 其餘讀取錯誤(如EBUSY、EACCES、EIO)拋錯而不寫檔(否則暫時之錯誤會被當成「不存在」, 隨後之寫入使計數歸零); read()為讀取類, 讀不到仍回{}; 不處理多行程同時寫同一狀態檔(呼叫端以執行鎖互斥)</p>
 <p>輸入之檢測: fdState為必須參數, 無效即同步拋錯; opt須為一般物件(undefined、null除外; 類別實例與Object.create(原型)者不是), 否則同步拋錯; opt各鍵給了而非預期者視為未給、改用預設(opt.debug為true時另輸出警告, 不含傳入之值), 唯opt.fn為寫入目標, 給了而非單一檔名即同步拋錯;
-各方法之inp為可省略之附加欄位物件, 給了而非一般物件(同opt之判定)即同步拋錯且不寫檔; error、fail、skip之訊息可為任意值(Error取message, 字串原樣, 其餘序列化)</p></li></ul></dd>
+各方法之inp為可省略之附加欄位物件, 給了而非一般物件(同opt之判定)即同步拋錯且不寫檔; error、fail、skip之訊息可為任意值(Error取其message, 為空者用預設字樣而不取cause; 字串原樣; 其餘序列化, 含帶message之物件)</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSysstate.mjs.html">WSysstate.mjs</a>, <a href="WSysstate.mjs.html#line65">line 65</a>
+        <a href="WSysstate.mjs.html">WSysstate.mjs</a>, <a href="WSysstate.mjs.html#line78">line 78</a>
     </li></ul></dd>
     
 
@@ -204,9 +204,20 @@ skipReason(略過之輪)、history(opt.nHistory&gt;0時之最近各輪摘要), �
     
     <pre class="prettyprint"><code>need test in nodejs.
 
+import fs from 'fs'
 import WSysstate from 'w-sysstate'
 
-let ss = WSysstate('./myJob/_logsState')
+let fd = './_sysstate_example'
+fs.rmSync(fd, { recursive: true, force: true })
+
+//proc, 處理一檔, 失敗即拋錯
+let proc = async(fn) => {
+    if (fn === 'f2.csv') {
+        throw new Error('f2.csv is empty')
+    }
+}
+
+let ss = WSysstate(fd)
 ss.begin()
 for (let fn of ['f1.csv', 'f2.csv']) {
     ss.update({ fn })
@@ -218,8 +229,10 @@ for (let fn of ['f1.csv', 'f2.csv']) {
     }
 }
 let s = ss.end()
-console.log(s.state, s.nFail)
-// => done 0</code></pre>
+console.log(s.state, s.nFail, s.errMsg)
+// => error 1 f2.csv is empty
+
+fs.rmSync(fd, { recursive: true, force: true })</code></pre>
 
 
 
@@ -505,7 +518,7 @@ console.log(s.state, s.nFail)
                 </td>
             
 
-            <td class="description last"><p>輸入錯誤摘要之最大字元數正整數(數字字串亦可), 超過截斷並補'...', 預設1000</p></td>
+            <td class="description last"><p>輸入錯誤摘要之最大字元數1~4294967295之整數(數字字串亦可), 超過截斷並補'...'而總長不超過此值(不大於3時不補), 預設1000</p></td>
         </tr>
 
     
@@ -625,7 +638,7 @@ console.log(s.state, s.nFail)
                 </td>
             
 
-            <td class="description last"><p>輸入skip所寫之state非空字串, 預設'skipped'</p></td>
+            <td class="description last"><p>輸入skip所寫之state非空字串, 不得為'running'、'done'、'error'(視為非預期), 預設'skipped'</p></td>
         </tr>
 
     
@@ -863,7 +876,7 @@ console.log(s.state, s.nFail)
                 </td>
             
 
-            <td class="description last"><p>輸入每次寫入後之回調(next, prev), 兩者皆為副本, 其拋錯忽略(async函數或回傳Promise者其reject亦忽略, 不成為未處理之rejection; 不等待其完成), 預設null</p></td>
+            <td class="description last"><p>輸入每次寫入後之回調(next, prev), 兩者皆為副本, 其拋錯忽略(async函數或回傳Promise者其reject亦忽略, 不成為未處理之rejection; 不等待其完成); 內部狀態於呼叫前已更新, 故其內可再呼叫本紀錄器之各方法, 結果同寫入方法返回後才呼叫, 該次寫入之通知排在本次回調返回之後; 於其內寫入者須有條件(每次皆寫入即不會結束), 預設null</p></td>
         </tr>
 
     
@@ -977,7 +990,7 @@ console.log(s.state, s.nFail)
 <dl>
     <dt>
         <div class="param-desc usertext">
-        <p>fdState無效時throw Error('invalid fdState: must be a non-empty string')(含NUL為'invalid fdState: must not contain a NUL character'); opt非一般物件時throw Error('invalid opt: must be an object'); opt.fn給了而非單一檔名時throw Error('invalid opt.fn: must be a single file name (…)'); 各方法之inp非一般物件時throw Error('invalid inp: must be an object'); 自訂formatTime回傳非非空字串時throw Error('invalid opt.formatTime: must return a non-empty string')</p>
+        <p>fdState無效時throw Error('invalid fdState: must be a non-empty string')(含NUL為'invalid fdState: must not contain a NUL character'); opt非一般物件時throw Error('invalid opt: must be an object'); opt.fn給了而非單一檔名時throw Error('invalid opt.fn: must be a single file or folder name (…)')(非字串或空字串為'invalid opt.fn: must be a non-empty string', 含NUL為'invalid opt.fn: must not contain a NUL character'); 各方法之inp非一般物件時throw Error('invalid inp: must be an object'); 自訂formatTime回傳非非空字串時throw Error('invalid opt.formatTime: must return a non-empty string')</p>
         </div>
     </dt>
     <dd></dd>
@@ -1048,23 +1061,26 @@ begin、update、end、fail、skip寫檔並回傳所寫之狀態物件(寫檔失
 <ul>
 <li>新事項列入待通知; 已通知者不重複通知; 成立期間事項之其他欄位隨本輪更新; since(首次成立時間)、notifiedAt(通知時間)、nMiss(連續不成立次數)由本套件維護, 事項自有之同名欄位以本套件之值取代</li>
 <li>事項連續opt.nMissRecover次評估皆不成立才算恢復(避免讀檔偶發失敗造成誤報恢復又再告警); 已通知者列入待寄之恢復通知, 未通知者靜默移除</li>
-<li>恢復通知為{ key, ...事項之欄位, reason, at }: 欄位為事項保存於狀態檔之值(title、detail等呼叫端欄位, 與since、notifiedAt; JSON值, 故Date為字串), 不含內部計數nMiss; reason為恢復理由、at為恢復時間, 事項自有之同名欄位以恢復之值為準; resolveReason於item上之增改不帶入(title除外: 於呼叫後讀取, 且不再遮憑證);未寄出者連同欄位保存於狀態檔(至多opt.nRecoverKeep則); 1.0.7(含)以前留下之待寄恢復只有key、title、reason、at</li>
-<li>有待通知或待寄之恢復時呼叫send一次(新增與恢復合併); send回傳true才標記已通知並清空待寄之恢復</li>
+<li>恢復通知為{ key, ...事項之欄位, reason, at }: 欄位為事項保存於狀態檔之值(title、detail等呼叫端欄位, 與since、notifiedAt; JSON值, 故Date為字串), 不含內部計數nMiss; reason為恢復理由、at為恢復時間, 事項自有之同名欄位以恢復之值為準; 事項沒有title者不帶此鍵; resolveReason於item上之增改不帶入(title除外: 於呼叫後讀取, 且不再遮憑證);未寄出者連同欄位保存於狀態檔(至多opt.nRecoverKeep則); 1.0.7(含)以前留下之待寄恢復只有key、title、reason、at</li>
+<li>有待通知或待寄之恢復時呼叫send一次(新增與恢復合併); send回傳true才標記已通知並清空待寄之恢復; 交給send者為複本, 改寫不影響狀態</li>
+<li>通知為至少一次: send回傳true後寫檔失敗(該輪reject)者, 下一輪會再寄一次; 須避免重複者由收件端去重(新事項以key與since, 恢復以key與at)</li>
 <li>send失敗(回傳非true或拋錯)後opt.retryMs內不再嘗試; 寄送前先寫入狀態並記失敗時間(成功才清除), send卡住而被呼叫端之時限結束時, 下一輪亦依失敗時間節流, 不致每輪卡住</li>
+<li>前次評估與寄送失敗之時刻另存毫秒數lastRunMs、lastFailMs(成功寄送後為null), isDue與節流以其判定(不受opt.formatTime影響), 沒有者(舊版所寫)才解析lastRunAt、lastFailAt</li>
 <li>寄送之內容格式(標題、收件人)由呼叫端於send內決定; 無法寄送(如未設收件人)時呼叫端傳send為null, 事項保留待通知</li>
-<li>事項之key為識別字原樣保存(任意非空字串, 與物件原型屬性同名如'<strong>proto</strong>'、'constructor'、'toString'者亦同; 勿放入憑證); 其餘字串欄位(title、detail等)、恢復理由與round回傳之err經wsemi maskDiagText遮憑證後才保存或回傳; 非字串欄位原樣</li>
+<li>事項之key為識別字原樣保存(任意非空字串, 與物件原型屬性同名如'<strong>proto</strong>'、'constructor'、'toString'者亦同; 勿放入憑證); 其餘字串欄位(title、detail等)、恢復理由與round回傳之err經wsemi maskDiagText遮憑證後才保存或回傳, 不截短(逾2000000字元者只留前段); 非字串欄位原樣, 唯名為toJSON之函數不取; 循環參照或BigInt者使round reject而不寫檔</li>
 <li>1.0.8(含)以前以原型屬性名為key之事項缺since且永不恢復('<strong>proto</strong>'則完全未保存); 升版後卡住者照常處理(不成立時, 已通知者恢復、未通知者靜默移除), 該等版本寫下之事項不補造since</li>
 <li>round之issues為必須參數: 非陣列、或任一事項非一般物件(類別實例與Object.create(原型)者不是)或缺非空字串key時reject且不讀寫狀態檔(本輪不評估; 避免漏傳或錯傳事項而誤判恢復)</li>
-<li>round讀前次之狀態: 檔案不存在(ENOENT)或內容損毀即自空狀態起算; 其餘讀取錯誤(如EBUSY、EACCES、EIO)reject而不寫檔、不呼叫send(否則暫時之錯誤會被當成「不存在」, 已通知之事項被重複通知並覆寫); read()與isDue()為讀取類, 讀不到仍回{}與視為到期</li>
+<li>round讀前次之狀態: 檔案不存在(ENOENT)或內容損毀即自空狀態起算(檔首之BOM不算損毀); 其餘讀取錯誤(如EBUSY、EACCES、EIO)reject而不寫檔、不呼叫send(否則暫時之錯誤會被當成「不存在」, 已通知之事項被重複通知並覆寫); read()與isDue()為讀取類, 讀不到仍回{}與視為到期</li>
 <li>resolveReason回傳Promise(如async函數)者, round等其完成後取其值為理由(reject視同拋錯, 理由為recovered; 永不完成者使round不結束, 時限由呼叫端自設, 同send); 回傳同步值者不經await</li>
-<li>寫入一律原子(同WSysstate); 不處理多行程同時寫同一狀態檔, 同一行程內亦勿並行呼叫round(前一輪resolve後再呼叫)</li>
+<li>同一行程內對同一狀態檔(依實際位置, 不論實例)重疊呼叫round者依呼叫順序執行, 前一輪結束才開始後一輪(其成敗不影響後一輪); issues、round之opt與now於呼叫當下取定. 故send或resolveReason永不完成者, 同檔其後各輪一直等待; 勿於send或resolveReason內等待同一狀態檔之round(互相等待)</li>
+<li>寫入一律原子(同WSysstate); 不處理多行程同時寫同一狀態檔(呼叫端以執行鎖互斥)</li>
 </ul></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSysstateAlarm.mjs.html">WSysstateAlarm.mjs</a>, <a href="WSysstateAlarm.mjs.html#line52">line 52</a>
+        <a href="WSysstateAlarm.mjs.html">WSysstateAlarm.mjs</a>, <a href="WSysstateAlarm.mjs.html#line65">line 65</a>
     </li></ul></dd>
     
 
@@ -1113,17 +1129,27 @@ begin、update、end、fail、skip寫檔並回傳所寫之狀態物件(寫檔失
     
     <pre class="prettyprint"><code>need test in nodejs.
 
+import fs from 'fs'
 import WSysstateAlarm from 'w-sysstate/src/WSysstateAlarm.mjs' //或 import WSysstate from 'w-sysstate' 後用 WSysstate.WSysstateAlarm
 
-let al = WSysstateAlarm('./monitor/_alarm/state.json', { nMissRecover: 2, retryMs: 10 * 60 * 1000 })
+let fd = './_sysstate_alarm_example'
+fs.rmSync(fd, { recursive: true, force: true })
+
+let al = WSysstateAlarm(`${fd}/state.json`, { nMissRecover: 2, retryMs: 10 * 60 * 1000 })
 if (al.isDue(60 * 1000)) {
     let issues = [{ key: 'fail:jobA', title: 'jobA failed 3 rounds', detail: 'connect timeout' }]
     let r = await al.round(issues, {
-        send: async({ toNotify, recovers }) => sendMail(toNotify, recovers), //回傳true代表成功
+        send: async({ toNotify, recovers }) => { //於此寄送, 成功才回傳true
+            console.log(toNotify.map((v) => v.title), recovers.length)
+            // => [ 'jobA failed 3 rounds' ] 0
+            return true
+        },
     })
     console.log(r.reason)
     // => sent
-}</code></pre>
+}
+
+fs.rmSync(fd, { recursive: true, force: true })</code></pre>
 
 
 
@@ -1632,7 +1658,7 @@ if (al.isDue(60 * 1000)) {
 <div class="param-desc">
     <p>回傳 { fp, read(), isDue(minMs, now), round(issues, opt) }: read回傳狀態(不存在或損毀為{});
 isDue回傳距前次評估是否已達minMs毫秒(minMs預設0、now預設opt.now, 非預期者改用預設);
-round回傳Promise, resolve { sent, reason, toNotify, recovers, nActive, err }(reason為'nothing'、'no-sender'、'retry-wait'、'send-failed'或'sent'), round之opt可給now(Date或毫秒數)、send(async({ toNotify, recovers })回傳true代表成功, null為無法寄送)、resolveReason((key, item)回傳字串或Promise, 預設'recovered')、debug、funLog;
+round回傳Promise, resolve { sent, reason, toNotify, recovers, nActive, err }(reason為'nothing'、'no-sender'、'retry-wait'、'send-failed'或'sent'; err為send拋錯之訊息, 拋錯而無訊息者為'send failed (no message)', 未拋錯者為空字串), round之opt可給now(Date或毫秒數)、send(async({ toNotify, recovers })回傳true代表成功, null為無法寄送)、resolveReason((key, item)回傳字串或Promise, 預設'recovered')、debug、funLog;
 issues或round之opt無效、讀前次狀態遇非ENOENT之錯誤、寫檔失敗時reject Error</p>
 </div>
 
@@ -1676,7 +1702,7 @@ issues或round之opt無效、讀前次狀態遇非ENOENT之錯誤、寫檔失敗
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSysstateAlarmCore.mjs.html">WSysstateAlarmCore.mjs</a>, <a href="WSysstateAlarmCore.mjs.html#line50">line 50</a>
+        <a href="WSysstateAlarmCore.mjs.html">WSysstateAlarmCore.mjs</a>, <a href="WSysstateAlarmCore.mjs.html#line103">line 103</a>
     </li></ul></dd>
     
 
@@ -1926,7 +1952,7 @@ issues或round之opt無效、讀前次狀態遇非ENOENT之錯誤、寫檔失敗
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WSysstateCore.mjs.html">WSysstateCore.mjs</a>, <a href="WSysstateCore.mjs.html#line43">line 43</a>
+        <a href="WSysstateCore.mjs.html">WSysstateCore.mjs</a>, <a href="WSysstateCore.mjs.html#line59">line 59</a>
     </li></ul></dd>
     
 
@@ -2479,7 +2505,7 @@ console.log(rs.map((r) => r.stale))
                 </td>
             
 
-            <td class="description last"><p>輸入取時間函數(item), 回傳Date、毫秒數或可解析之時間字串, 預設取item.time</p></td>
+            <td class="description last"><p>輸入取時間函數(item), 回傳Date、毫秒數或可解析之時間字串, 預設取item.timeMs(毫秒數, WSysstate所寫), 沒有或無效者取item.time</p></td>
         </tr>
 
     
@@ -2704,13 +2730,14 @@ console.log(rs.map((r) => r.stale))
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>讀取狀態檔(WSysstate所寫者): 不存在、讀不到、損毀或內容非物件時回{}; 保留欄位整理為合法值(計數非非負整數者為0, errMsg非字串者為'', history非陣列者移除), 其餘欄位原樣</p>
+<p>檔首之BOM不算損毀(去除一個後解析)</p>
 <p>fp為必須參數, 非非空字串或含NUL字元即同步拋錯(無效路徑不當成不存在, 輸入參數之檢測機制P4)</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="readSysstate.mjs.html">readSysstate.mjs</a>, <a href="readSysstate.mjs.html#line23">line 23</a>
+        <a href="readSysstate.mjs.html">readSysstate.mjs</a>, <a href="readSysstate.mjs.html#line39">line 39</a>
     </li></ul></dd>
     
 
@@ -2759,11 +2786,25 @@ console.log(rs.map((r) => r.stale))
     
     <pre class="prettyprint"><code>need test in nodejs.
 
+import fs from 'fs'
+import WSysstate from 'w-sysstate'
 import readSysstate from 'w-sysstate/src/readSysstate.mjs' //或 import WSysstate from 'w-sysstate' 後用 WSysstate.readSysstate
 
-let s = readSysstate('./myJob/_logsState/state.json')
+let fd = './_sysstate_read_example'
+fs.rmSync(fd, { recursive: true, force: true })
+
+let ss = WSysstate(fd)
+ss.begin()
+ss.end()
+
+let s = readSysstate(`${fd}/state.json`)
 console.log(s.state, s.nFail)
-// => done 0</code></pre>
+// => done 0
+
+console.log(readSysstate(`${fd}/none.json`))
+// => {}
+
+fs.rmSync(fd, { recursive: true, force: true })</code></pre>
 
 
 
@@ -2908,7 +2949,7 @@ console.log(s.state, s.nFail)
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:28:36 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 04:59:33 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

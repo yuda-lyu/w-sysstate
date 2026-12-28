@@ -45,7 +45,8 @@
     
     <section>
         <article>
-            <pre class="prettyprint source linenums"><code>import isobj from 'wsemi/src/isobj.mjs'
+            <pre class="prettyprint source linenums"><code>import path from 'path'
+import isobj from 'wsemi/src/isobj.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
@@ -53,14 +54,63 @@ import isfun from 'wsemi/src/isfun.mjs'
 import ispm from 'wsemi/src/ispm.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import oo from 'wsemi/src/oo.mjs'
-import { chkPath, chkOpt, snapArr, maskText, isTimeVal, toDate, toMs, getClock, rdInt, rdFun, rdFormatTime, readJson, readJsonStrict, writeJson } from './_util.mjs'
+import fsRealPath from 'wsemi/src/fsRealPath.mjs'
+import pmKeyMutex from 'wsemi/src/pmKeyMutex.mjs'
+import { chkPath, chkOpt, snapArr, snapVal, maskText, isTimeVal, toDate, msOf, getClock, rdInt, rdFun, rdFormatTime, readJson, readJsonStrict, writeJson } from './_util.mjs'
 
 
-//RECOVERED, 預設之恢復理由
+//RECOVERED, MSG_NO_SEND_MSG, 預設之恢復理由, 與寄送拋錯而無訊息時之字樣
 let RECOVERED = 'recovered'
+let MSG_NO_SEND_MSG = 'send failed (no message)'
 
 
-//pickIssue, 取一則事項: 須為一般物件(isPlainObj; 類別實例、Object.create(原型)者之繼承欄位與原型存取器之欄位不會被取到, 靜默略去即無效)且含非空字串key, 否則回null(含讀取拋錯); key原樣(識別字, 不遮罩: 遮罩可使不同事項合併), 其餘字串欄位遮憑證, 非字串欄位原樣
+//inOrder, 同一狀態檔(key)之各輪依呼叫順序先後執行(各自讀改寫同一檔, 重疊時後寫者會蓋掉先寫者): 前面無人者於呼叫當下即開始fun(無寄送時之寫入時點不變), 其餘排入wsemi pmKeyMutex; 各輪之成敗互不影響
+//  kpRun為各key尚未完成之輪數, 完成即減, 歸零即移除(不隨檔案數累積)
+let mutex = pmKeyMutex()
+let kpRun = new Map()
+let inOrder = async(key, fun) => {
+    let n = kpRun.get(key) ?? 0
+    kpRun.set(key, n + 1)
+    try {
+        let pm = n === 0 ? fun() : null
+        return await mutex(key, () => pm ?? fun())
+    }
+    finally {
+        let m = kpRun.get(key) - 1
+        if (m > 0) {
+            kpRun.set(key, m)
+        }
+        else {
+            kpRun.delete(key)
+        }
+    }
+}
+
+
+//keyOf, 狀態檔之排隊鍵: 取實體位置, 使相對路徑、大小寫、目錄連結等不同寫法指同一檔者排在一起; 無法取得者用絕對路徑
+//  Windows另轉小寫: 檔名之大小寫隨最近一次寫入所給之寫法而變(寫檔以改名完成), 尚不存在者亦只能照所給之寫法, 不轉則同一檔於各輪間得不同之鍵
+let keyOf = (fp) => {
+    let p = fsRealPath(fp) ?? path.resolve(fp)
+    return process.platform === 'win32' ? p.toLowerCase() : p
+}
+
+
+//readActive, 狀態檔之事項: 各項須為物件, 其餘(檔案遭外部改壞者)略去而不使round每輪皆拋錯; 項內自帶之key去除(以鍵為準); 複製後才交出, 不與讀得之狀態共用
+let readActive = (v) => {
+    let r = Object.create(null) //對無原型之目標, 狀態檔之__proto__鍵照一般屬性寫入
+    let o = isobj(v) ? oo(v) : {}
+    for (let k of Object.keys(o)) {
+        if (isobj(o[k])) {
+            delete o[k].key
+            r[k] = o[k]
+        }
+    }
+    return r
+}
+
+
+//pickIssue, 取一則事項: 須為一般物件(isPlainObj; 類別實例、Object.create(原型)者之繼承欄位與原型存取器之欄位不會被取到, 靜默略去即無效)且含非空字串key, 否則回null(含讀取拋錯); key原樣(識別字, 不遮罩: 遮罩可使不同事項合併), 其餘字串欄位遮憑證, 非字串欄位取深複製(snapVal: 排隊與等待期間使用端改寫不影響)
+//  名為toJSON之函數欄位不取: 留著則寫檔時整則事項被其回傳值取代, since、notifiedAt遺失而每輪重寄
 let pickIssue = (it) => {
     try {
         if (!isPlainObj(it)) {
@@ -76,9 +126,12 @@ let pickIssue = (it) => {
                 continue
             }
             let v = it[k]
+            if (k === 'toJSON' &amp;&amp; isfun(v)) {
+                continue
+            }
             fields[k] = isstr(v) ? maskText(v) : v
         }
-        return { key, fields }
+        return { key, fields: snapVal(fields) }
     }
     catch (err) {
         return null
@@ -132,12 +185,13 @@ function WSysstateAlarmCore(fpState, opt, fs) {
         let r = getOptReader('w-sysstate WSysstateAlarm isDue', { minMs, now, debug: rd.debug, funLog: rd.funLog })
         let ms = r.num('minMs', 0, { min: 0 }, 'a non-negative number')
         let d = readNow(r)
-        let msLast = toMs(read().lastRunAt)
+        let o = read()
+        let msLast = msOf(o.lastRunMs, o.lastRunAt)
         return Number.isNaN(msLast) || d.getTime() - msLast >= ms
     }
 
     /**
-     * 評估一輪
+     * 評估一輪; 同一行程內對同一狀態檔重疊之呼叫依序執行(issues、ropt與now於呼叫當下取定)
      * @param {Array} issues 輸入目前成立之事項陣列, 必須給定(空陣列代表本輪無事項), 各為一般物件且含非空字串key; 其餘欄位(title、detail等)隨事項保存, 字串欄位遮憑證
      * @param {Object} [ropt={}] 輸入設定物件
      * @param {Date|Number} [ropt.now] 輸入本輪時間(Date或毫秒數), 預設opt.now
@@ -168,11 +222,17 @@ function WSysstateAlarmCore(fpState, opt, fs) {
         let send = r('send', null, isfun, 'a function or null', 'null')
         let resolveReason = r('resolveReason', () => RECOVERED, isfun, 'a function', `'${RECOVERED}'`)
 
+        return inOrder(keyOf(fpState), () => evaluate({ kpIss, d, sNow, send, resolveReason }))
+    }
+
+    //evaluate, 評估一輪之本體(引數皆已檢測並取定)
+    let evaluate = async({ kpIss, d, sNow, send, resolveReason }) => {
+
         let prev = readPrev()
 
         //active, pendingRecover
-        let active = Object.assign(Object.create(null), isobj(prev.active) ? oo(prev.active) : {}) //對無原型之目標, 狀態檔之__proto__鍵照一般屬性寫入
-        let pendingRecover = Array.isArray(prev.pendingRecover) ? [...prev.pendingRecover] : []
+        let active = readActive(prev.active)
+        let pendingRecover = Array.isArray(prev.pendingRecover) ? prev.pendingRecover.filter(isobj) : []
 
         //新事項與既有事項之更新
         for (let key of Object.keys(kpIss)) {
@@ -218,12 +278,16 @@ function WSysstateAlarmCore(fpState, opt, fs) {
                 reason = RECOVERED
             }
             //key、reason、at以恢復之值為準(事項自有之同名欄位不得蓋過); title之取值時點在resolveReason之後, 同1.0.7
-            pendingRecover.push({ key, ...fields, title: a.title, reason, at: sNow })
+            let rec = { key, ...fields, title: a.title, reason, at: sNow }
+            if (rec.title === undefined) {
+                delete rec.title //沒有title之事項不帶此鍵: 回傳值、交給send者與狀態檔一致
+            }
+            pendingRecover.push(rec)
         }
         pendingRecover = pendingRecover.slice(-nRecoverKeep)
 
         let toNotify = Object.keys(active).filter((k) => !isestr(active[k].notifiedAt)).map((k) => ({ key: k, ...active[k] }))
-        let next = { ...prev, active, pendingRecover, lastRunAt: sNow }
+        let next = { ...prev, active, pendingRecover, lastRunAt: sNow, lastRunMs: d.getTime() }
         let res = { sent: false, reason: 'nothing', toNotify, recovers: [...pendingRecover], nActive: Object.keys(active).length, err: '' }
 
         let save = (o) => writeJson(fpState, o, { fs, retries, pretty: true })
@@ -237,22 +301,25 @@ function WSysstateAlarmCore(fpState, opt, fs) {
             save(next)
             return res
         }
-        let msFail = toMs(prev.lastFailAt)
+        let msFail = msOf(prev.lastFailMs, prev.lastFailAt)
         if (!Number.isNaN(msFail) &amp;&amp; d.getTime() - msFail &lt; retryMs) {
             res.reason = 'retry-wait'
             save(next)
             return res
         }
 
-        //寄送前先記失敗時間(成功才清除)
+        //寄送前先記失敗時間(成功才清除); 毫秒數與字串並存(msOf)
         next.lastTryAt = sNow
-        save({ ...next, lastFailAt: sNow })
+        next.lastFailAt = sNow
+        next.lastFailMs = d.getTime()
+        save(next)
         let b = false
         try {
-            b = (await send({ toNotify, recovers: [...pendingRecover] })) === true
+            b = (await send(snapVal({ toNotify, recovers: pendingRecover }))) === true //交複本: send內之改寫不影響標記已通知、狀態檔與回傳值
         }
         catch (err) {
-            res.err = maskText(err)
+            let s = maskText(err)
+            res.err = s !== '' ? s : MSG_NO_SEND_MSG
         }
         if (b) {
             for (let a of toNotify) {
@@ -260,11 +327,11 @@ function WSysstateAlarmCore(fpState, opt, fs) {
             }
             next.pendingRecover = []
             next.lastFailAt = ''
+            next.lastFailMs = null
             res.sent = true
             res.reason = 'sent'
         }
         else {
-            next.lastFailAt = sNow
             res.reason = 'send-failed'
         }
         save(next)
@@ -295,7 +362,7 @@ export default WSysstateAlarmCore
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:28:36 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 04:59:33 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
