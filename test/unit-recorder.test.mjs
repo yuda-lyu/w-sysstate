@@ -79,7 +79,7 @@ describe('WSysstate 狀態紀錄器', function() {
             ['done', 2, 0, 1, '', 2000, iso(new Date(t0 + 67000)), iso(new Date(t0 + 5000))])
     })
 
-    it('錯誤摘要只留最後nErrKeep則並截斷至errMsgMaxLen(補...); fail以一則錯誤結束, 空訊息用預設字樣; error之空訊息亦用預設字樣', function() {
+    it('錯誤摘要只留最後nErrKeep則並截斷至errMsgMaxLen(總長含...); fail以一則錯誤結束, 空訊息用預設字樣; error之空訊息亦用預設字樣', function() {
         let c = mk('errs', { nErrKeep: 2, errMsgMaxLen: 9, errSep: '|' })
         c.ss.begin()
         for (let s of ['a1', 'b22', 'c333']) {
@@ -91,8 +91,8 @@ describe('WSysstate 狀態紀錄器', function() {
         c.ss.begin()
         c.ss.error('0123456789abc')
         c.ss.end()
-        //超過errMsgMaxLen截斷並補'...'(wsemi strTruncate)
-        assert.strictEqual(c.file().errMsg, '012345678...')
+        //超過errMsgMaxLen截斷並補'...', 總長含'...'不超過該值
+        assert.strictEqual(c.file().errMsg, '012345...')
         assert.strictEqual(c.file().nFail, 2)
         c.ss.fail('abcdefghi') //恰為上限9字元: 不截斷
         assert.strictEqual(c.file().errMsg, 'abcdefghi')
@@ -152,9 +152,9 @@ describe('WSysstate 狀態紀錄器', function() {
         c.ss.skip('locked by other-job', { holder: 'h1' })
         let s = c.file()
         assert.deepStrictEqual([s.state, s.skipReason, s.nFail, s.nRun, s.errMsg, s.holder], ['skipped', 'locked by other-job', 1, 1, 'e1', 'h1'])
-        let d = mk('skip-done', { stateSkip: 'done' })
+        let d = mk('skip-idle', { stateSkip: 'idle' })
         d.ss.skip('x')
-        assert.strictEqual(d.file().state, 'done')
+        assert.strictEqual(d.file().state, 'idle')
         d.ss.skip()
         //理由未給為空字串
         assert.strictEqual(d.file().skipReason, '')
@@ -320,11 +320,12 @@ describe('WSysstate 狀態紀錄器', function() {
         n.ss.error('bbbbbb')
         n.ss.error('cc')
         n.ss.end()
-        assert.strictEqual(n.file().errMsg, 'bbbbb...')
+        assert.strictEqual(n.file().errMsg, 'bb...')
     })
 
     //R-SS-08(寫入目標之路徑opt, 輸入參數之檢測機制§11): opt.fn決定寫入之檔, 給了而無效即拒絕; 依K3改用預設會靜默改寫同夾他任務之state.json
-    let RE_FN = /^Error: invalid opt\.fn: must be a single file name \(no path separators, not '\.' or '\.\.', no control characters or <>:"\|\?\*, no trailing dot or space, not a Windows reserved device name\)$/
+    //訊息依原因分三種(wsemi chkPath): 非字串或空字串、含NUL、其餘不為單一檔名者
+    let RE_FN = /^Error: invalid opt\.fn: must (be a non-empty string|not contain a NUL character|be a single file or folder name \(no path separators, not '\.' or '\.\.', no control characters or <>:"\|\?\*, no trailing dot or space, not a Windows reserved device name\))$/
     let badFn = ['', 5, true, [], {}, ['a.json'], () => 'a.json', 'a/b.json', 'a\\b.json', '..\\x.json', '../x.json', '.', '..', 'a\0b', 'CON', 'nul.json', 'x.json.', 'x.json ', 'a:b.json', 'a?.json', 'C:\\x.json']
 
     it('opt.fn為寫入目標之檔名: 給了而無效(空字串、非字串、含路徑分隔字元、.、..、保留裝置名、含NUL等)即同步拋錯, 先於寫檔, 訊息不含傳入之值', function() {
@@ -332,6 +333,10 @@ describe('WSysstate 狀態紀錄器', function() {
             assert.throws(() => WSysstate(`${T}/fn-throw`, { fn: v }), RE_FN, `case ${i}`)
         }
         assert.strictEqual(fs.existsSync(`${T}/fn-throw`), false, '拋錯先於寫檔')
+        //各原因之訊息
+        for (let [v, msg] of [['', 'must be a non-empty string'], [5, 'must be a non-empty string'], ['a\0b', 'must not contain a NUL character'], ['a/b.json', 'must be a single file or folder name (']]) {
+            assert.throws(() => WSysstate(`${T}/fn-throw`, { fn: v }), (err) => err.message.startsWith(`invalid opt.fn: ${msg}`))
+        }
         //V20: 訊息不含傳入之值
         assert.throws(() => WSysstate(`${T}/fn-throw`, { fn: '..\\SECRET-x.json' }), (err) => {
             assert.ok(RE_FN.test(`${err.name}: ${err.message}`) && !err.message.includes('SECRET'), '訊息不含傳入之值')
@@ -498,13 +503,81 @@ describe('WSysstate 狀態紀錄器', function() {
         assert.strictEqual(h.file().history.length, 2)
     })
 
-    //ST2: stateSkip(非空字串且不含NUL)之判定同wsemi chkPath基本款
-    it('stateSkip: 非空字串(含空白字串)有效, 空字串、含NUL、非字串改用預設skipped', function() {
-        for (let [v, exp] of [[' ', ' '], ['x', 'x'], ['跳過', '跳過'], ['', 'skipped'], ['a\0b', 'skipped'], [5, 'skipped'], [null, 'skipped'], [revoked(), 'skipped']]) {
+    //ST2: stateSkip(非空字串且不含NUL)之判定同wsemi chkPath基本款; 另不得為本套件自行寫入之狀態名
+    it('stateSkip: 非空字串(含空白字串)有效, 空字串、含NUL、非字串、與保留狀態名(running、done、error)相同者改用預設skipped', function() {
+        for (let [v, exp] of [[' ', ' '], ['x', 'x'], ['跳過', '跳過'], ['Done', 'Done'], ['running ', 'running '], ['', 'skipped'], ['a\0b', 'skipped'], [5, 'skipped'], [null, 'skipped'], [revoked(), 'skipped'], ['running', 'skipped'], ['done', 'skipped'], ['error', 'skipped']]) {
             let c = mk('st2', { stateSkip: v })
             c.ss.skip('r')
             assert.strictEqual(c.file().state, exp)
         }
+    })
+
+    it('stateSkip給保留狀態名: opt.debug為true時警告(不含傳入之值); 略過之後再begin不計為中斷(修前: 給running者下一輪多計一次失敗)', function() {
+        getOptReader.resetWarned()
+        let logs = []
+        let c = mk('st2-running', { stateSkip: 'running', debug: true, funLog: (m) => logs.push(m) })
+        c.ss.skip('locked')
+        c.ss.begin()
+        c.ss.end()
+        assert.deepStrictEqual([c.file().nRun, c.file().nFail, c.file().nFailTotal], [1, 0, 0])
+        assert.deepStrictEqual(logs, ['[w-sysstate WSysstate] invalid opt.stateSkip: must be a non-empty string other than running, done, error, using default \'skipped\''])
+    })
+
+    it('pretty: true時狀態檔縮排2格, 預設單行; 五個寫入方法皆同', function() {
+        for (let pretty of [true, false]) {
+            let c = mk(`pretty-${pretty}`, { pretty })
+            for (let f of [(ss) => ss.begin(), (ss) => ss.update({ a: { b: 1 } }), (ss) => ss.end(), (ss) => ss.fail('e'), (ss) => ss.skip('r')]) {
+                let o = f(c.ss)
+                assert.strictEqual(c.raw().toString('utf8'), pretty ? JSON.stringify(o, null, 2) : JSON.stringify(o))
+            }
+        }
+    })
+
+    //R-SS-01: 函數不能寫入json; 名為toJSON者置於頂層會使整個狀態檔被其回傳值取代
+    it('附加欄位之值為函數者(含名為toJSON者)不寫入, 其他欄位與保留欄位照常; 五個寫入方法與keepExtras皆同', function() {
+        let inp = () => ({ a: 1, toJSON: () => ({ hijacked: true }), f: () => 1, b: { c: 2 } })
+        let runs = [['begin', (ss) => ss.begin(inp()), 'running'], ['update', (ss) => ss.update(inp()), 'running'], ['end', (ss) => ss.end(inp()), 'done'], ['fail', (ss) => ss.fail('e', inp()), 'error'], ['skip', (ss) => ss.skip('r', inp()), 'skipped']]
+        for (let keepExtras of [false, true]) {
+            for (let [name, f, state] of runs) {
+                let c = mk(`fnval-${name}-${keepExtras}`, { keepExtras })
+                let s = f(c.ss)
+                let o = c.file()
+                assert.deepStrictEqual([o.state, o.a, o.b, Object.hasOwn(o, 'toJSON'), Object.hasOwn(o, 'f'), Object.hasOwn(o, 'hijacked')], [state, 1, { c: 2 }, false, false, false], name)
+                assert.deepStrictEqual([s.state, Object.hasOwn(s, 'toJSON'), Object.hasOwn(s, 'f')], [state, false, false], `${name}之回傳值與檔案一致`)
+            }
+        }
+    })
+
+    it('附加欄位內巢狀物件自帶toJSON者依JSON標準(Date為字串、自訂者取其回傳值); 循環與BigInt拋錯而不更動原檔', function() {
+        let c = mk('nested-json')
+        c.ss.begin({ d: new Date(t0), n: { toJSON: () => 'nj' }, l: [{ toJSON: () => 7 }] })
+        let o = c.file()
+        assert.deepStrictEqual([o.d, o.n, o.l], [iso(new Date(t0)), 'nj', [7]])
+        let raw = c.raw()
+        let circ = { a: 1 }
+        circ.self = circ
+        for (let v of [{ x: circ }, { x: 5n }]) {
+            for (let f of [() => c.ss.update(v), () => c.ss.end(v), () => c.ss.skip('r', v)]) {
+                assert.throws(f, TypeError)
+            }
+        }
+        assert.ok(c.raw().equals(raw), '狀態檔不變')
+        assert.deepStrictEqual(fs.readdirSync(path.dirname(c.ss.fp)), ['state.json'], '不留暫存檔')
+        assert.deepStrictEqual(c.ss.getRound(), { nErr: 0, errMsgs: [], running: true }, '本輪之內部狀態不變')
+    })
+
+    it('附加欄位之各鍵只讀一次(存取器每次回傳不同值者, 寫入者即判定時所讀者)', function() {
+        let n = 0
+        let inp = Object.defineProperty({}, 'v', {
+            enumerable: true,
+            get: () => {
+                n++
+                return n === 1 ? 'first' : () => 'x'
+            }
+        })
+        let c = mk('read-once')
+        c.ss.begin(inp)
+        assert.deepStrictEqual([c.file().v, n], ['first', 1])
     })
 
 })

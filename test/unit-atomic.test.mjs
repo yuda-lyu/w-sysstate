@@ -86,6 +86,33 @@ describe('寫檔原子與opt.retries', function() {
         assert.deepStrictEqual(fs.readdirSync(fd), ['state.json'])
     })
 
+    it('暫存檔無法清除時, 拋出之錯誤附leftovers(只含檔名與固定訊息, 不含路徑), 指向實際留下之檔; 能清除者不附(紀錄器與告警皆同)', async function() {
+        //改名與刪除皆失敗: 暫存檔留在目標所在資料夾
+        let mkStuck = () => ({
+            ...mkFs(99, 'ENOSPC'),
+            unlinkSync: (p) => {
+                throw Object.assign(new Error(`EACCES: denied, unlink '${p}'`), { code: 'EACCES' })
+            },
+        })
+        let cases = [
+            ['left-rec', async(fd, f) => WSysstateCore(fd, { retries: 0 }, f).begin()],
+            ['left-al', async(fd, f) => WSysstateAlarmCore(`${fd}/state.json`, { retries: 0 }, f).round([])],
+        ]
+        for (let [name, run] of cases) {
+            let fd = `${T}/${name}`
+            let e1 = await run(fd, mkStuck()).then(() => null, (err) => err)
+            assert.ok(isFsErr('ENOSPC')(e1), '主錯誤不變')
+            let fns = fs.readdirSync(fd)
+            assert.strictEqual(fns.length, 1, '鑑別前提: 確有殘留')
+            assert.deepStrictEqual(e1.leftovers, [{ fn: fns[0], msg: 'operation failed (code EACCES)' }], name)
+            fs.unlinkSync(`${fd}/${fns[0]}`)
+            let e2 = await run(fd, mkFs(99, 'ENOSPC')).then(() => null, (err) => err)
+            assert.ok(isFsErr('ENOSPC')(e2))
+            assert.strictEqual(Object.hasOwn(e2, 'leftovers'), false, '無殘留者不帶此屬性')
+            assert.deepStrictEqual(fs.readdirSync(fd), [])
+        }
+    })
+
     it('紀錄器: 寫檔失敗時本輪之錯誤保留(可再呼叫end), 不留副作用', function() {
         let fd = `${T}/keep`
         let f = mkFs(1, 'ENOSPC')

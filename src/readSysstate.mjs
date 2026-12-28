@@ -5,6 +5,8 @@ import { chkPath, readJson, normState } from './_util.mjs'
 /**
  * 讀取狀態檔(WSysstate所寫者): 不存在、讀不到、損毀或內容非物件時回{}; 保留欄位整理為合法值(計數非非負整數者為0, errMsg非字串者為'', history非陣列者移除), 其餘欄位原樣
  *
+ * 檔首之BOM不算損毀(去除一個後解析)
+ *
  * fp為必須參數, 非非空字串或含NUL字元即同步拋錯(無效路徑不當成不存在, 輸入參數之檢測機制P4)
  *
  * @param {String} fp 輸入狀態檔路徑非空字串, 必須給定
@@ -13,11 +15,25 @@ import { chkPath, readJson, normState } from './_util.mjs'
  * @example
  * need test in nodejs.
  *
+ * import fs from 'fs'
+ * import WSysstate from 'w-sysstate'
  * import readSysstate from 'w-sysstate/src/readSysstate.mjs' //或 import WSysstate from 'w-sysstate' 後用 WSysstate.readSysstate
  *
- * let s = readSysstate('./myJob/_logsState/state.json')
+ * let fd = './_sysstate_read_example'
+ * fs.rmSync(fd, { recursive: true, force: true })
+ *
+ * let ss = WSysstate(fd)
+ * ss.begin()
+ * ss.end()
+ *
+ * let s = readSysstate(`${fd}/state.json`)
  * console.log(s.state, s.nFail)
  * // => done 0
+ *
+ * console.log(readSysstate(`${fd}/none.json`))
+ * // => {}
+ *
+ * fs.rmSync(fd, { recursive: true, force: true })
  *
  */
 function readSysstate(fp) {

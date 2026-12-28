@@ -3,7 +3,7 @@ import isstr from 'wsemi/src/isstr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
-import { chkOpt, snapArr, isTimeVal, toDate, toMs } from './_util.mjs'
+import { chkOpt, snapArr, isTimeVal, toDate, toMs, msOf } from './_util.mjs'
 
 
 //isPosNum, 正數(數字字串亦可, K7)
@@ -22,7 +22,7 @@ let isPosNum = (v) => isenum(v, { gt: 0 })
  * @param {Object} [opt={}] 輸入設定物件, 預設{}
  * @param {Function|Number} [opt.staleMin=null] 輸入門檻(分鐘): 函數(item)回傳正數(數字字串亦可)或null(null或非正數代表該項不判), 或對全部項目之同一正數(數字字串亦可); 預設null代表全部不判
  * @param {Function} [opt.getGroup] 輸入群組函數(item)回傳字串, 預設各項自成一組
- * @param {Function} [opt.getTime] 輸入取時間函數(item), 回傳Date、毫秒數或可解析之時間字串, 預設取item.time
+ * @param {Function} [opt.getTime] 輸入取時間函數(item), 回傳Date、毫秒數或可解析之時間字串, 預設取item.timeMs(毫秒數, WSysstate所寫), 沒有或無效者取item.time
  * @param {Date|Number|Function} [opt.now] 輸入現在時間(Date、毫秒數或回傳其一之函數; 函數回傳無效時拋錯), 預設目前時間
  * @param {Boolean} [opt.debug=false] 輸入是否於opt之鍵非預期而改用預設時輸出警告布林值, 須恰為true才生效, 預設false
  * @param {Function} [opt.funLog=null] 輸入警告輸出函數(msg, { fn, reason, key }), 僅opt.debug為true時讀取, 預設null
@@ -54,7 +54,7 @@ function judgeStale(items, opt = {}) {
     let rd = getOptReader('w-sysstate judgeStale', opt)
     let vMin = rd('staleMin', null, (v) => isfun(v) || isPosNum(v), 'a function or a positive number', 'null (not judged)')
     let getGroup = rd('getGroup', () => null, isfun, 'a function', 'none (each item is its own group)')
-    let getTime = rd('getTime', (it) => (isobj(it) ? it.time : undefined), isfun, 'a function', 'item.time')
+    let getTime = rd('getTime', (it) => (isobj(it) ? msOf(it.timeMs, it.time) : undefined), isfun, 'a function', 'item.timeMs or item.time')
     let vNow = rd('now', null, (v) => isfun(v) || isTimeVal(v), 'a valid Date, milliseconds or a function returning either', 'the current time')
 
     //getMin, normMin

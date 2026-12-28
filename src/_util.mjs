@@ -1,3 +1,5 @@
+import path from 'path'
+import cloneDeepWith from 'lodash-es/cloneDeepWith.js'
 import isobj from 'wsemi/src/isobj.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
@@ -7,10 +9,11 @@ import isfun from 'wsemi/src/isfun.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import chkPathMsg from 'wsemi/src/chkPath.mjs'
 import date2str from 'wsemi/src/date2str.mjs'
+import isErr from 'wsemi/src/isErr.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import maskDiagText from 'wsemi/src/maskDiagText.mjs'
 import maskDiagErr from 'wsemi/src/maskDiagErr.mjs'
-import fsReadTextCore from 'wsemi/src/fsReadTextCore.mjs'
+import fsReadJsonCore from 'wsemi/src/fsReadJsonCore.mjs'
 import fsWriteTextAtomicCore from 'wsemi/src/fsWriteTextAtomicCore.mjs'
 
 
@@ -76,10 +79,36 @@ let snapArr = (v) => {
 }
 
 
-//maskText, 呼叫端給之訊息(任意值: Error取message, 字串原樣, 其餘序列化)轉為字串並遮憑證(診斷輸出與遮罩D3: 只遮憑證; 訊息來自使用端, 比照排程調度類不套D2); 永不拋錯
+//MASK_DEF、MASK_MAX, wsemi maskDiagText之opt.maxInput預設與上限(碼元): 超過上限之字串只能保留前段(尾端接…(len=原長)), README已載
+let MASK_DEF = 20000
+let MASK_MAX = 2000000
+
+
+//toText, 任意值轉字串: Error(含他領域者)取message, 為空字串者取其cause或errors之文字(Node.js連線至有多個位址之主機而全部失敗時, 所給之AggregateError其message為空, 原因只在errors內), 皆無則為空字串(由各呼叫端用預設字樣); 字串原樣, 其餘序列化(含帶message或cause之物件); 永不拋錯
+//  物件以{ message: 物件 }交getErrorMessage: 其對message為物件者整個序列化(含循環、BigInt之降級), 直接給物件則只取該物件之message
+let toText = (v) => {
+    if (isErr(v)) {
+        let m = ''
+        try {
+            m = v.message
+        }
+        catch (err) {
+            return ''
+        }
+        if (m === '') {
+            return getErrorMessage(v)
+        }
+        v = m
+    }
+    return getErrorMessage(isobj(v) ? { message: v } : v)
+}
+
+
+//maskText, 呼叫端給之訊息(任意值, 轉字串見toText)遮憑證(診斷輸出與遮罩D3: 只遮憑證; 訊息來自使用端, 比照排程調度類不套D2); 永不拋錯
+//  maxInput依長度給, 使遮罩不自行截短(預設逾MASK_DEF即截短並加註記); 截長只由本套件之errMsgMaxLen決定
 let maskText = (v) => {
-    let s = maskDiagText(getErrorMessage(v), [])
-    return isstr(s) ? s : ''
+    let s = toText(v)
+    return maskDiagText(s, [], { maxInput: Math.min(Math.max(s.length, MASK_DEF), MASK_MAX) })
 }
 
 
@@ -122,6 +151,14 @@ let toMs = (v) => {
 }
 
 
+//msOf, 狀態檔之時間取毫秒: 毫秒欄(ms)為有效數字者優先, 沒有(舊版所寫者)才解析時間欄(v); 自訂formatTime之字串未必能解析, 節流、到期與逾時不得依賴之
+let msOf = (ms, v) => (Number.isFinite(ms) && isDateMs(ms) ? ms : toMs(v))
+
+
+//snapVal, 深複製呼叫端給之資料(排隊、等待期間或使用端回呼內之改寫不得影響): 類別實例原樣沿用(複製會失去其私有欄位, 使其toJSON拋錯), 其餘同lodash cloneDeep(Date、Map、undefined等保留)
+let snapVal = (v) => cloneDeepWith(v, (x) => (isobj(x) && !isPlainObj(x) ? x : undefined))
+
+
 //getClock, 由時鐘函數(回傳Date或毫秒數)取得回傳Date之函數, 未給(null)用目前時間; 時鐘回傳無效時拋錯
 let getClock = (now) => {
     if (isfun(now)) {
@@ -152,16 +189,16 @@ let rdBool = (rd, key, def) => rd(key, def, isbol, 'a boolean', String(def))
 let rdFun = (rd, key, def, defDesc) => rd(key, def, isfun, 'a function', defDesc)
 
 
-//rdEstr, 經getOptReader讀非空字串類之opt鍵(S1, 不含NUL字元; 判定同wsemi chkPath之基本款)
-let rdEstr = (rd, key, def) => rd(key, def, (v) => chkPathMsg(v, key) === '', 'a non-empty string', `'${def}'`)
+//rdStateName, 經getOptReader讀自訂之狀態名稱(S1: 非空字串且不含NUL字元, 判定同wsemi chkPath之基本款): 與本套件保留之狀態名(ngs)相同者亦為非預期(否則略過之輪會被當成進行中、成功或失敗)
+let rdStateName = (rd, key, def, ngs) => rd(key, def, (v) => chkPathMsg(v, key) === '' && !ngs.includes(v), `a non-empty string other than ${ngs.join(', ')}`, `'${def}'`)
 
 
 //rdStr, 經getOptReader讀字串類之opt鍵(S2, 可空)
 let rdStr = (rd, key, def) => rd(key, def, isstr, 'a string', `'${def}'`)
 
 
-//rdFileName, 經getOptReader以嚴格讀取(rd.strict)讀寫入目標之檔名類opt鍵(K3例外, 輸入參數之檢測機制§11〈寫入或刪除目標之路徑opt比照〉): 未給(undefined、null)取預設, 給了而非單一檔名(非字串、空字串、含路徑分隔字元、.、..、保留裝置名、含NUL等)即拋錯, 不改用預設; 判定由wsemi chkPath(segment)擁有, 訊息不含傳入之值
-let rdFileName = (rd, key, def) => rd.strict(key, def, (v) => chkPathMsg(v, `opt.${key}`, { segment: true }) === '', 'a single file name (no path separators, not \'.\' or \'..\', no control characters or <>:"|?*, no trailing dot or space, not a Windows reserved device name)')
+//rdFileName, 經getOptReader以嚴格讀取(rd.strictPath)讀寫入目標之檔名類opt鍵(K3例外, 輸入參數之檢測機制§11〈寫入或刪除目標之路徑opt比照〉): 未給(undefined、null)取預設, 給了而非單一檔名(非字串、空字串、含路徑分隔字元、.、..、保留裝置名、含NUL等)即拋錯, 不改用預設; 判定與訊息由wsemi chkPath(segment)擁有, 不含傳入之值
+let rdFileName = (rd, key, def) => rd.strictPath(key, def, { segment: true })
 
 
 //rdFormatTime, 經getOptReader讀formatTime(F1): 自訂函數之回傳須為非空字串(其值寫入時間欄; 告警之notifiedAt非字串即永被視為未通知, 每輪重寄且無恢復通知), 否則於使用時拋錯(同opt.now回傳無效之處置, R-SS-08); 預設函數自有之失敗通道不受影響
@@ -191,21 +228,16 @@ let isAbsentErr = (err) => {
 }
 
 
-//readJsonCore, 以注入之fs讀json檔(wsemi fsReadTextCore): 不存在(ENOENT)或內容損毀回null; 其餘讀取錯誤(EBUSY、EACCES、EIO、EISDIR等暫時或未知之錯誤)依strict: false回null、true拋錯(經maskErr, 不含路徑)
+//readJsonCore, 以注入之fs讀json檔(wsemi fsReadJsonCore: 檔首之BOM去除恰一個後解析, 編輯器或其他工具另存者不被當成損毀): 不存在(ENOENT)或內容損毀(state為'corrupt')回null; 其餘讀取錯誤(EBUSY、EACCES、EIO、EISDIR等暫時或未知之錯誤)依strict: false回null、true拋錯(經maskErr, 不含路徑)
 let readJsonCore = (fp, fs, strict) => {
-    let r = fsReadTextCore(fp, { fs })
-    if (r.error !== undefined) {
-        if (strict && !isAbsentErr(r.error)) {
-            throw maskErr(r.error)
-        }
-        return null
+    let r = fsReadJsonCore(fp, { fs })
+    if (r.error === undefined) {
+        return r.success
     }
-    try {
-        return JSON.parse(r.success)
+    if (strict && r.state !== 'corrupt' && !isAbsentErr(r.error)) {
+        throw maskErr(r.error)
     }
-    catch (err) {
-        return null
-    }
+    return null
 }
 
 
@@ -239,11 +271,16 @@ let normState = (o) => {
 
 
 //writeJson, 原子寫入json(wsemi fsWriteTextAtomicCore, 以注入之fs): 暫存檔加改名, 改名遇占用類錯誤(EPERM、EBUSY、EACCES)重試retries次, 其餘錯誤立即停止; 失敗清除暫存檔並拋錯(目標檔維持原內容, 錯誤經maskErr); 上層資料夾不存在時自動建立
+//  暫存檔亦清除不掉者, 錯誤附leftovers([{ fn, msg }]: 只含檔名, 不含路徑), 供呼叫端得知並清理; 成功時暫存檔已改名為目標檔, 無殘留
 let writeJson = (fp, obj, { fs, retries, pretty }) => {
     let c = pretty ? JSON.stringify(obj, null, 2) : JSON.stringify(obj)
     let r = fsWriteTextAtomicCore(fp, c, { fs, retries })
     if (r.error !== undefined) {
-        throw maskErr(r.error)
+        let e = maskErr(r.error)
+        if (r.leftovers !== undefined) {
+            e.leftovers = r.leftovers.map((v) => ({ fn: path.basename(v.fp), msg: maskText(v.error) }))
+        }
+        throw e
     }
 }
 
@@ -259,11 +296,13 @@ export {
     isTimeVal,
     toDate,
     toMs,
+    msOf,
+    snapVal,
     getClock,
     rdInt,
     rdBool,
     rdFun,
-    rdEstr,
+    rdStateName,
     rdStr,
     rdFileName,
     rdFormatTime,

@@ -192,6 +192,68 @@ describe('讀狀態檔遇非ENOENT之錯誤', function() {
         assert.deepStrictEqual([r2.reason, r2.sent], ['sent', true])
     })
 
+    //R-SS-08: 編輯器或其他工具另存時加上之檔首BOM不是損毀
+    it('狀態檔帶檔首BOM者照常讀取: 紀錄器之計數與告警之已通知狀態不歸零, read、readSysstate、isDue一致; 兩個BOM仍為損毀', async function() {
+        let BOM = '\ufeff'
+        let fd = `${T}/bom`
+        let ss = WSysstate(fd, { now: () => t0, formatTime: iso })
+        for (let i = 0; i < 3; i++) {
+            ss.begin()
+            ss.fail(`e${i}`)
+        }
+        let txt = fs.readFileSync(ss.fp, 'utf8')
+        fs.writeFileSync(ss.fp, BOM + txt)
+        assert.deepStrictEqual(readSysstate(ss.fp), JSON.parse(txt))
+        assert.deepStrictEqual(ss.read(), JSON.parse(txt))
+        ss.begin()
+        let s = ss.fail('e3')
+        assert.deepStrictEqual([s.nRun, s.nFail, s.nFailTotal], [4, 4, 4])
+        assert.strictEqual(fs.readFileSync(ss.fp, 'utf8').startsWith(BOM), false, '寫出者不帶BOM')
+
+        let fp = `${fd}/al.json`
+        let al = WSysstateAlarm(fp, { formatTime: iso })
+        let n = 0
+        let send = async() => {
+            n++
+            return true
+        }
+        await al.round([{ key: 'k1' }], { now: t0, send })
+        let txtAl = fs.readFileSync(fp, 'utf8')
+        fs.writeFileSync(fp, BOM + txtAl)
+        assert.deepStrictEqual(al.read(), JSON.parse(txtAl))
+        assert.strictEqual(al.isDue(60000, t0 + 1000), false, '前次評估之時間讀得到')
+        assert.deepStrictEqual([(await al.round([{ key: 'k1' }], { now: t0 + 1000, send })).reason, n], ['nothing', 1], '已通知者不重複通知')
+
+        fs.writeFileSync(ss.fp, BOM + BOM + txt)
+        assert.deepStrictEqual(readSysstate(ss.fp), {}, '只去除一個')
+    })
+
+    //R-SS-05: 狀態檔之事項或待寄恢復遭外部改壞者只略去壞的那幾項; 修前每輪皆拋錯(TypeError), 告警自此失效
+    it('告警: 狀態檔之active或pendingRecover含非物件之項、項內自帶異值key者, round照常評估並寫回, 完好之項不受影響', async function() {
+        for (let [name, active, pend, expKeys, expRec] of [
+            ['active之項為null、字串、陣列', { a: null, b: 'x', c: [1], ok: { title: 't', since: 's', notifiedAt: 'n', nMiss: 0 } }, [], ['ok'], []],
+            ['項內自帶異值key', { ok: { key: 'other', title: 't', since: 's', notifiedAt: '', nMiss: 0 } }, [], ['ok'], []],
+            ['pendingRecover含null、字串', { ok: { title: 't', since: 's', notifiedAt: 'n', nMiss: 0 } }, [null, 'x', { key: 'r', title: 'tr', reason: 'recovered', at: 'a' }], ['ok'], ['r']],
+            ['active為陣列', [1], {}, ['ok'], []],
+        ]) {
+            let fp = `${T}/broken-item/state.json`
+            fs.mkdirSync(path.dirname(fp), { recursive: true })
+            fs.writeFileSync(fp, JSON.stringify({ active, pendingRecover: pend }))
+            let al = WSysstateAlarm(fp, { formatTime: iso, nMissRecover: 3 })
+            let got = []
+            let send = async({ toNotify, recovers }) => {
+                got.push(recovers.map((v) => v.key))
+                return [...toNotify, ...recovers].every((v) => v.title !== '')
+            }
+            let r = await al.round([{ key: 'ok', title: 't2' }], { now: t0, send })
+            assert.ok(['nothing', 'sent'].includes(r.reason), `${name}: ${r.reason}`)
+            assert.deepStrictEqual(Object.keys(al.read().active), expKeys, name)
+            assert.ok(!('key' in al.read().active.ok), name)
+            assert.deepStrictEqual(got.flat(), expRec, name)
+            assert.strictEqual((await al.round([], { now: t0 + 1, send })).nActive, 1, `${name}: 其後之輪照常`)
+        }
+    })
+
     //讀取類(readSysstate)不變: 讀不到(不存在、目錄(EISDIR)、損毀)回{}而不拋錯; 若誤改為嚴格讀取(拋錯)此案轉紅
     it('readSysstate(讀取類): 不存在、路徑為目錄、損毀皆回{}, 不拋錯', function() {
         let fd = `${T}/rs`

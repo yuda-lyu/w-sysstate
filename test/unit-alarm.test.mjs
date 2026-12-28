@@ -211,7 +211,11 @@ describe('WSysstateAlarm 告警事項之狀態機', function() {
         //round於第一個await(即await send)之前同步執行, 故round回傳時send已被呼叫且其前之寫入已完成
         assert.ok(seenHang !== null, 'send已被呼叫')
         assert.strictEqual(seenHang.lastFailAt, iso(new Date(t0)))
-        assert.strictEqual((await d.run(1, [A])).reason, 'retry-wait')
+        //同一行程內對同一檔之下一輪會排在卡住者之後, 故把當時之狀態檔複製到另一處, 模擬程序被結束後由新行程接續
+        let e = mk('hang2')
+        fs.mkdirSync(path.dirname(e.al.fp), { recursive: true })
+        fs.copyFileSync(d.al.fp, e.al.fp)
+        assert.strictEqual((await e.run(1, [A])).reason, 'retry-wait')
     })
 
     it('無法寄送(send為null或非函數)時事項保留待通知; 告警前即不成立者靜默移除; 新增與恢復合併', async function() {

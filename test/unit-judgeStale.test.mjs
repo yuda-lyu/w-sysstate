@@ -76,6 +76,7 @@ describe('judgeStale 逾時判定', function() {
         assert.deepStrictEqual(rs2.map((r) => [r.staleMin, r.stale]), [[null, false]])
         assert.deepStrictEqual(logs.map((m) => m.replace(/:.*/, '')), ['now', 'staleMin', 'getGroup', 'getTime'].map((k) => `[w-sysstate judgeStale] invalid opt.${k}`))
         assert.ok(logs.every((m) => !m.includes('bad')), '警告不含傳入之值')
+        assert.strictEqual(logs[3], '[w-sysstate judgeStale] invalid opt.getTime: must be a function, using default item.timeMs or item.time')
         assert.throws(() => judgeStale([], { now: () => 'bad' }), /^Error: invalid opt\.now: must return a valid Date or milliseconds$/)
     })
 

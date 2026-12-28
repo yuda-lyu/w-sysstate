@@ -1,18 +1,25 @@
 import path from 'path'
 import isestr from 'wsemi/src/isestr.mjs'
+import isfun from 'wsemi/src/isfun.mjs'
 import dtpick from 'wsemi/src/dtpick.mjs'
 import strTruncate from 'wsemi/src/strTruncate.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import pmConvertResolve from 'wsemi/src/pmConvertResolve.mjs'
 import oo from 'wsemi/src/oo.mjs'
-import { chkPath, chkOpt, chkInp, maskText, getClock, rdInt, rdBool, rdFun, rdEstr, rdStr, rdFileName, rdFormatTime, readJson, readJsonStrict, normState, writeJson } from './_util.mjs'
+import { chkPath, chkOpt, chkInp, maskText, getClock, rdInt, rdBool, rdFun, rdStateName, rdStr, rdFileName, rdFormatTime, readJson, readJsonStrict, normState, writeJson } from './_util.mjs'
 
 
 //RESERVED, 狀態檔之保留欄位: 由本套件維護, 呼叫端之inp不得覆寫(傳入時忽略)
-let RESERVED = ['state', 'time', 'timeStart', 'timeEnd', 'durationMs', 'nRun', 'nFail', 'nFailTotal', 'timeLastOk', 'timeLastErr', 'errMsg', 'skipReason', 'history']
+let RESERVED = ['state', 'time', 'timeMs', 'timeStart', 'timeEnd', 'durationMs', 'nRun', 'nFail', 'nFailTotal', 'timeLastOk', 'timeLastErr', 'errMsg', 'skipReason', 'history']
 
 //CARRY, 跨次寫入沿用之保留欄位(前一輪之統計與摘要; history另依opt.nHistory處理)
 let CARRY = ['timeStart', 'timeEnd', 'durationMs', 'nRun', 'nFail', 'nFailTotal', 'timeLastOk', 'timeLastErr', 'errMsg']
+
+//STATES, 本套件自行寫入之狀態名: 進行中、成功、失敗; opt.stateSkip不得與之相同
+let STATES = ['running', 'done', 'error']
+
+//ERR_MSG_MAX, opt.errMsgMaxLen之上限(wsemi strTruncate之maxLen上限, 逾此其拋錯而使end、fail寫不出)
+let ERR_MSG_MAX = 4294967295
 
 //MSG_INTERRUPTED, MSG_NO_ERR_MSG, MSG_NO_FAIL_MSG, 套件自身之固定字樣
 let MSG_INTERRUPTED = 'previous round was interrupted (state remained running)'
@@ -21,15 +28,24 @@ let MSG_NO_FAIL_MSG = 'round failed (no message)'
 
 
 //pickExtras, 取呼叫端之附加欄位(已經chkInp之物件, 去除保留欄位); 附加欄位為呼叫端之資料, 原樣寫入(不遮罩)
+//  值為函數者不取: 函數不能寫入json, 而名為toJSON者置於頂層會使整個狀態檔被其回傳值取代(保留欄位全失)
 let pickExtras = (inp) => {
     let r = {}
     for (let k of Object.keys(inp)) {
-        if (!RESERVED.includes(k)) {
-            r[k] = inp[k]
+        if (RESERVED.includes(k)) {
+            continue
+        }
+        let v = inp[k]
+        if (!isfun(v)) {
+            r[k] = v
         }
     }
     return r
 }
+
+
+//cutErrMsg, 錯誤摘要截至n字元(總長含'...'不超過n, 不切開代理對); n不大於3時沒有放'...'之餘地, 直接截斷
+let cutErrMsg = (s, n) => strTruncate(s, n, n > 3 ? { inclusive: true } : { ellipsis: '' })
 
 
 /**
@@ -51,10 +67,10 @@ function WSysstateCore(fdState, opt, fs) {
     let fn = rdFileName(rd, 'fn', 'state.json') //寫入目標: 嚴格讀取(給了而非單一檔名即拋錯, 不改用預設; 否則會靜默改寫同夾他任務之state.json或寫到資料夾外)
     let nErrKeep = rdInt(rd, 'nErrKeep', 3, 1)
     let errSep = rdStr(rd, 'errSep', '; ')
-    let errMsgMaxLen = rdInt(rd, 'errMsgMaxLen', 1000, 1)
+    let errMsgMaxLen = rd.int('errMsgMaxLen', 1000, { min: 1, max: ERR_MSG_MAX }, `an integer from 1 to ${ERR_MSG_MAX}`)
     let nHistory = rdInt(rd, 'nHistory', 0, 0)
     let detectInterrupted = rdBool(rd, 'detectInterrupted', true)
-    let stateSkip = rdEstr(rd, 'stateSkip', 'skipped')
+    let stateSkip = rdStateName(rd, 'stateSkip', 'skipped', STATES)
     let keepExtras = rdBool(rd, 'keepExtras', false)
     let clock = getClock(rdFun(rd, 'now', null, 'the current time'))
     let fmt = rdFormatTime(rd)
@@ -69,6 +85,10 @@ function WSysstateCore(fdState, opt, fs) {
     let errs = []
     let nErr = 0
     let msStart = null
+
+    //nts, 待通知onChange之各次寫入; bNotifying, 是否正在通知
+    let nts = []
+    let bNotifying = false
 
     //read, 讀狀態(保留欄位已整理為合法值; 讀取類: 不存在、讀不到或損毀回{}, 載明行為)
     let read = () => normState(readJson(fp, fs))
@@ -99,15 +119,39 @@ function WSysstateCore(fdState, opt, fs) {
         return [...h, item].slice(-nHistory)
     }
 
-    //write, 原子寫入並呼叫onChange(同步拋錯與Promise之reject皆忽略)
-    let write = (next, prev) => {
-        writeJson(fp, next, { fs, retries, pretty })
-        if (callOnChange !== null) {
+    //setRound, 換到新一輪之內部狀態: 清空錯誤, ms為本輪開始時間(null為不在輪中)
+    let setRound = (ms) => {
+        errs = []
+        nErr = 0
+        msStart = ms
+    }
+
+    //notify, 以副本呼叫onChange(同步拋錯與Promise之reject皆忽略); onChange內再寫入者其通知排在後面, 由最外層依序送出(先發生者先通知)
+    let notify = (next, prev) => {
+        if (callOnChange === null) {
+            return
+        }
+        nts.push([oo(next), oo(prev)])
+        if (bNotifying) {
+            return
+        }
+        bNotifying = true
+        while (nts.length > 0) {
             try {
-                callOnChange(oo(next), oo(prev))
+                callOnChange(...nts.shift())
             }
             catch (err) {}
         }
+        bNotifying = false
+    }
+
+    //write, 原子寫入, 成功後先換內部狀態(round未給者不換)才通知: onChange內可再呼叫本紀錄器之各方法, 所見之getRound須已為新狀態; 寫檔失敗即拋錯, 內部狀態不變
+    let write = (next, prev, round) => {
+        writeJson(fp, next, { fs, retries, pretty })
+        if (round !== undefined) {
+            setRound(round.ms)
+        }
+        notify(next, prev)
         return next
     }
 
@@ -136,19 +180,16 @@ function WSysstateCore(fdState, opt, fs) {
                 base.history = h
             }
         }
-        let next = { ...base, ...ex, state: 'running', time: sNow, timeStart: sNow }
-        write(next, prev)
-        errs = []
-        nErr = 0
-        msStart = d.getTime()
-        return next
+        let next = { ...base, ...ex, state: 'running', time: sNow, timeMs: d.getTime(), timeStart: sNow }
+        return write(next, prev, { ms: d.getTime() })
     }
 
     //update, 進度寫入: state為running, 保留欄位沿用(不清除失敗紀錄), 附加欄位以本次所給者為準
     let update = (inp) => {
         let ex = pickExtras(chkInp(inp))
         let prev = readPrev()
-        let next = { ...carry(prev), ...ex, state: 'running', time: fmt(clock()) }
+        let d = clock()
+        let next = { ...carry(prev), ...ex, state: 'running', time: fmt(new Date(d.getTime())), timeMs: d.getTime() } //傳副本: d其後仍用(timeMs)
         return write(next, prev)
     }
 
@@ -164,13 +205,14 @@ function WSysstateCore(fdState, opt, fs) {
         let d = clock()
         let sNow = fmt(new Date(d.getTime())) //傳副本: d其後仍用(durationMs)
         let bErr = nErr > 0
-        let errMsg = bErr ? strTruncate(errs.join(errSep), errMsgMaxLen) : ''
+        let errMsg = bErr ? cutErrMsg(errs.join(errSep), errMsgMaxLen) : ''
         let durationMs = msStart !== null ? Math.max(0, d.getTime() - msStart) : null
         let next = {
             ...carry(prev),
             ...ex,
             state: bErr ? 'error' : 'done',
             time: sNow,
+            timeMs: d.getTime(),
             timeEnd: sNow,
             durationMs,
             nRun: (prev.nRun || 0) + 1,
@@ -188,11 +230,7 @@ function WSysstateCore(fdState, opt, fs) {
         if (h) {
             next.history = h
         }
-        write(next, prev)
-        errs = []
-        nErr = 0
-        msStart = null
-        return next
+        return write(next, prev, { ms: null })
     }
 
     //end, 結束一輪
@@ -213,12 +251,9 @@ function WSysstateCore(fdState, opt, fs) {
     let skip = (reason, inp) => {
         let ex = pickExtras(chkInp(inp))
         let prev = readPrev()
-        let next = { ...carry(prev), ...ex, state: stateSkip, time: fmt(clock()), skipReason: maskText(reason) }
-        write(next, prev)
-        errs = []
-        nErr = 0
-        msStart = null
-        return next
+        let d = clock()
+        let next = { ...carry(prev), ...ex, state: stateSkip, time: fmt(new Date(d.getTime())), timeMs: d.getTime(), skipReason: maskText(reason) } //傳副本: d其後仍用(timeMs)
+        return write(next, prev, { ms: null })
     }
 
     //getRound, 取本輪目前之錯誤則數與摘要(已遮憑證)
