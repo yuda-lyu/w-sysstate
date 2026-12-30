@@ -17,27 +17,10 @@ let RECOVERED = 'recovered'
 let MSG_NO_SEND_MSG = 'send failed (no message)'
 
 
-//inOrder, 同一狀態檔(key)之各輪依呼叫順序先後執行(各自讀改寫同一檔, 重疊時後寫者會蓋掉先寫者): 前面無人者於呼叫當下即開始fun(無寄送時之寫入時點不變), 其餘排入wsemi pmKeyMutex; 各輪之成敗互不影響
-//  kpRun為各key尚未完成之輪數, 完成即減, 歸零即移除(不隨檔案數累積)
+//inOrder, 同一狀態檔(key)之各輪依呼叫順序先後執行(各自讀改寫同一檔, 重疊時後寫者會蓋掉先寫者), 各輪之成敗互不影響; 由wsemi pmKeyMutex排隊, 用畢即移除該key之紀錄(不隨檔案數累積)
+//  startNow: 前面無人者於呼叫當下即開始fun(無寄送時之寫入時點不變), 且先登記於佇列才開始, 故fun內(send、resolveReason之同步區段)再以同key呼叫者排在本輪之後
 let mutex = pmKeyMutex()
-let kpRun = new Map()
-let inOrder = async(key, fun) => {
-    let n = kpRun.get(key) ?? 0
-    kpRun.set(key, n + 1)
-    try {
-        let pm = n === 0 ? fun() : null
-        return await mutex(key, () => pm ?? fun())
-    }
-    finally {
-        let m = kpRun.get(key) - 1
-        if (m > 0) {
-            kpRun.set(key, m)
-        }
-        else {
-            kpRun.delete(key)
-        }
-    }
-}
+let inOrder = (key, fun) => mutex(key, fun, { startNow: true })
 
 
 //keyOf, 狀態檔之排隊鍵: 取實體位置, 使相對路徑、大小寫、目錄連結等不同寫法指同一檔者排在一起; 無法取得者用絕對路徑

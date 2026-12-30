@@ -5,6 +5,7 @@ import path from 'path'
 import assert from 'assert/strict'
 import { mock } from 'node:test'
 import WSysstateAlarm from '../src/WSysstateAlarm.mjs'
+import WSysstateAlarmCore from '../src/WSysstateAlarmCore.mjs'
 import { collectUnhandled } from './tools/unhandled.mjs'
 
 let T = path.resolve('./test/_tmp/round')
@@ -156,6 +157,82 @@ describe('告警round之重疊呼叫與資料隔離', function() {
         gs[3].open()
         await Promise.all(ps)
         assert.deepEqual(order, [...exp, 'end2', 'start3', 'end3'])
+    })
+
+    for (let where of ['send', 'resolveReason']) {
+
+        it(`於${where}內不等待地再呼叫同一檔之round: 該輪排在本輪之後, 兩輪之結果皆保留, lastRunMs不倒退`, async function() {
+            let al = WSysstateAlarm(`${T}/inner-${where}/state.json`, { formatTime: iso, nMissRecover: 1, retryMs: 0 })
+            await al.round([{ key: 'R' }], { now: t0, send: async() => true }) //R已通知, 於本輪不成立而恢復
+            let keys = (vs) => vs.map((v) => v.key)
+            let g = gate()
+            let order = []
+            let p2 = null
+            let callInner = () => {
+                order.push('呼叫後一輪')
+                p2 = al.round([{ key: 'A' }, { key: 'B' }], {
+                    now: t0 + 2000,
+                    send: async() => {
+                        order.push('後一輪寄送')
+                        return true
+                    },
+                })
+                return g.pm
+            }
+            let p1 = al.round([{ key: 'A' }], {
+                now: t0 + 1000,
+                send: where === 'send' ? callInner : async() => true,
+                resolveReason: where === 'send' ? () => 'why' : callInner,
+            })
+            await turn()
+            assert.deepEqual(order, ['呼叫後一輪'], '本輪未結束時後一輪不開始')
+            g.open(where === 'send' ? true : 'why')
+            let [r1, r2] = await Promise.all([p1, p2])
+            assert.deepEqual(order, ['呼叫後一輪', '後一輪寄送'])
+            assert.deepEqual([r1.reason, keys(r1.toNotify), r1.recovers.map((v) => [v.key, v.reason])], ['sent', ['A'], [['R', 'why']]])
+            assert.deepEqual([r2.reason, keys(r2.toNotify), keys(r2.recovers), r2.nActive], ['sent', ['B'], [], 2])
+            let o = al.read()
+            assert.deepEqual(Object.keys(o.active).map((k) => [k, o.active[k].notifiedAt]), [['A', iso(new Date(t0 + 1000))], ['B', iso(new Date(t0 + 2000))]])
+            assert.deepEqual([o.pendingRecover, o.lastRunMs], [[], t0 + 2000])
+        })
+
+    }
+
+    it('於send內再呼叫同一檔之round, 而本輪其後寫檔失敗: 只有本輪reject, 後一輪與再其後者照常執行, 無未處理之rejection', async function() {
+        let bFail = false
+        let f = {
+            ...fs,
+            writeFileSync: (fp, c, ...rest) => {
+                if (bFail && String(c).includes(`"lastRunMs": ${t0},`)) {
+                    throw Object.assign(new Error('no space'), { code: 'ENOSPC' })
+                }
+                return fs.writeFileSync(fp, c, ...rest)
+            },
+        }
+        let al = WSysstateAlarmCore(`${T}/inner-fail/state.json`, { retries: 0, retryMs: 0 }, f)
+        let issues = [{ key: 'A' }, { key: 'B' }]
+        let g = gate()
+        let rs = null
+        let got = await collectUnhandled(async() => {
+            let p2 = null
+            let p1 = al.round([{ key: 'A' }], {
+                now: t0,
+                send: async() => {
+                    bFail = true
+                    p2 = al.round(issues, { now: t0 + 1000, send: () => g.pm })
+                    return true
+                },
+            })
+            p1.catch(() => {}) //p1於下方turn期間即reject, 先由本案接住, 使收集到者只會是套件內部漏接者
+            let p3 = al.round(issues, { now: t0 + 2000 })
+            await turn() //本輪已失敗, 後一輪仍在寄送
+            g.open(true)
+            rs = await Promise.allSettled([p1, p2, p3])
+        })
+        assert.deepEqual(got, [])
+        assert.equal(rs[0].reason?.code, 'ENOSPC')
+        assert.deepEqual(rs.map((r) => r.value?.reason), [undefined, 'sent', 'nothing'])
+        assert.deepEqual([Object.keys(al.read().active), al.read().lastRunMs], [['A', 'B'], t0 + 2000])
     })
 
     it('各輪結束後不留該檔之排隊紀錄(不隨檔案數累積)', async function() {

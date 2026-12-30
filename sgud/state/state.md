@@ -2,7 +2,7 @@
 
 | 功能 | 狀態 | 規則帳本 | 測試 | 最近驗證 |
 |---|---|---|---|---|
-| 狀態紀錄器 `WSysstate` | 正式版完成(依賴 wsemi;遮憑證;輸入檢測) | R-SS-01、02、03、07、08、09 | `test/unit-recorder.test.mjs`、`test/unit-atomic.test.mjs`、`test/unit-onchange.test.mjs`、`test/unit-message.test.mjs` | 2026-12-29,見下〈ss1826〉 |
+| 狀態紀錄器 `WSysstate` | 正式版完成(依賴 wsemi;遮憑證;輸入檢測) | R-SS-01、02、03、07、08、09 | `test/unit-recorder.test.mjs`、`test/unit-atomic.test.mjs`、`test/unit-onchange.test.mjs`、`test/unit-message.test.mjs` | 2026-12-31,見下〈fa1926〉 |
 | 逾時判定 `judgeStale` | 正式版完成 | R-SS-04、08、12 | `test/unit-judgeStale.test.mjs`、`test/unit-ms.test.mjs` | 同上 |
 | 告警事項 `WSysstateAlarm` | 正式版完成(issues 無效即 reject;遮憑證;恢復通知保留事項之欄位,Gitea #276,1.0.8 已發布;事項 key 為物件原型屬性名者正確處理,第 841 項) | R-SS-05、07、08、09、11、12 | `test/unit-alarm.test.mjs`、`test/unit-atomic.test.mjs`、`test/unit-round.test.mjs`、`test/unit-ms.test.mjs`、`test/unit-message.test.mjs` | 同上;第 841 項變異 8 項轉紅、3 項(只拿掉 `Object.hasOwn`)經隨機對拍確認等價(2026-12-03) |
 | 讀檔 `readSysstate` | 正式版完成(無效路徑拋錯) | R-SS-08 | `test/unit-recorder.test.mjs`、`test/unit-readerr.test.mjs` | 同上 |
@@ -19,9 +19,16 @@
 - 驗收時另改(2026-12-29,mutcheck 之後):訊息為空之 `Error` 取其 `cause` 或 `errors` 之文字(同 1.0.30,不列為行為改變);排隊鍵於 Windows 轉小寫;狀態檔遭外部改壞者只略去壞的項.另以獨立模型隨機檢查 4 組種子約 25,000 次比對 0 不符(改前之 `src` 大量不符).
 - 判準與站點見規則帳本 R-SS-01、02、03、05、07、08、12;經驗見 `sgud/exp/experience.md` 第七節.
 
+## fa1926(2026-12-31):外審三件之修正(晚於 1.0.31)
+
+- 改程式:同檔之 `round` 於 `send`、`resolveReason` 內不等待地再呼叫者排在本輪之後(`inOrder` 改用 wsemi `pmKeyMutex` 之 `startNow`,刪自寫計數;依賴 wsemi `^1.9.132`).
+- 只改文件與測試:JSDoc 寫明訊息為空之 `Error` 取 `cause` 或 `errors` 之文字;`timeMs` 為保留欄位之作用補案.
+- 驗證:`npm test` 225 passing;新增與改寫之案對改前之 `src` 有 3 案紅(另 1 案為補案,以移除 `timeMs` 證明轉紅);逐項改回 4 項皆轉紅;新舊隨機序列對拍 1,500 組 5,939 輪 0 不同、無未處理之拒絕;mutcheck 5 項全殺.
+- 判準與站點見規則帳本 R-SS-01、R-SS-05;經驗見 `sgud/exp/experience.md` 第八節.
+
 ## 相容、限制與缺口
 
-- 已發布最新版 1.0.30(第 866 項隨 1.0.11、第 916 項隨 1.0.14);上述 ss1826 之改動晚於 1.0.30(版本號、`dist`、`docs/` 由發布流程更新);行為改變見 README〈Breaking changes〉.1.0.7(含)以前寄存之待寄恢復只有 `key`、`title`、`reason`、`at`,1.0.8(含)以前以原型屬性名為 key 之事項缺 `since`,使用端須容許缺欄.
+- 已發布最新版 1.0.31(第 866 項隨 1.0.11、第 916 項隨 1.0.14、ss1826 隨 1.0.31);上述 fa1926 之改動晚於 1.0.31(版本號、`dist`、`docs/` 由發布流程更新);行為改變見 README〈Breaking changes〉.1.0.7(含)以前寄存之待寄恢復只有 `key`、`title`、`reason`、`at`,1.0.8(含)以前以原型屬性名為 key 之事項缺 `since`,使用端須容許缺欄.
 - 與使用端現行寫法之相容:以 10 步呼叫序列比對 `state`、`nFail`、`errMsg`、附加欄位,src 與 dist 皆相同(2026-11-30);狀態檔多出 `nRun`、`nFailTotal`、`timeStart`、`timeEnd`、`durationMs`、`timeLastErr`、`timeLastOk`.
 - 已知限制:不處理多行程同時寫同一狀態檔;同一行程內同檔之 `round` 自動排隊,其 `send`、`resolveReason` 永不完成或於其內等待同檔之 `round` 者不會結束;事項之 `key` 與紀錄器之附加欄位不遮罩(R-SS-07).
 - 已知限制(2026-12-29 裁定維持,README 載明):事項之欄位名(非 `key`)或紀錄器附加欄位名為 `__proto__` 者被丟棄(`pickIssue`、`pickExtras` 以一般物件承載;2026-12-03 第 841 項探測).

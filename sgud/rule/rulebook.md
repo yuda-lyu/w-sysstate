@@ -20,8 +20,9 @@
 ## R-SS-01:狀態檔之保留欄位由套件維護,呼叫端不得覆寫
 
 - `state`、`time`、`timeMs`、`timeStart`、`timeEnd`、`durationMs`、`nRun`、`nFail`、`nFailTotal`、`timeLastOk`、`timeLastErr`、`errMsg`、`skipReason`、`history` 為保留欄位;呼叫端之 `inp` 含之即忽略(`src/WSysstateCore.mjs` 之 `RESERVED`、`pickExtras`).附加欄位為呼叫端之資料,原樣寫入(不遮罩).
+- 保留欄位各有兩個可觀察之作用(2026-12-31):呼叫端給之值不被讀取(存取器不觸發),且 `keepExtras` 時檔內原有者不當成附加欄位沿用而改變鍵之次序.`timeMs` 之值隨後必由本輪之值蓋過,故只比對其值之測試分不出它在不在 `RESERVED` 內;須比對整份檔案文字與存取次數.
 - 附加欄位之值為函數者不取,各鍵只讀一次(2026-12-29):名為 `toJSON` 者置於頂層會使整個狀態檔被其回傳值取代;巢狀物件自帶 `toJSON` 者依 JSON 標準,循環參照與 `BigInt` 拋錯而不更動原檔(內部狀態亦不變).同形站點(把呼叫端之鍵值展開到寫檔物件者;盤點:Grep `Object\.keys\(i(np|t)\)` 於 `src/`):`WSysstateCore.mjs` 之 `pickExtras`、`WSysstateAlarmCore.mjs` 之 `pickIssue`(只略過名為 `toJSON` 之函數:其他函數欄位照舊交給 `send`,寫檔時由 JSON 略去)——已套.
-- 驗證:`test/unit-recorder.test.mjs`〈保留欄位不得由inp覆寫〉〈附加欄位之值為函數者〉〈附加欄位內巢狀物件自帶toJSON者〉〈附加欄位之各鍵只讀一次〉;`test/unit-round.test.mjs`〈事項帶名為toJSON之函數者〉〈事項欄位為類別實例〉.
+- 驗證:`test/unit-recorder.test.mjs`〈保留欄位不得由inp覆寫〉〈附加欄位之值為函數者〉〈附加欄位內巢狀物件自帶toJSON者〉〈附加欄位之各鍵只讀一次〉;`test/unit-round.test.mjs`〈事項帶名為toJSON之函數者〉〈事項欄位為類別實例〉;`test/unit-ms.test.mjs`〈附加欄位給了timeMs者忽略而不讀取其值〉.
 
 ## R-SS-02:連續失敗輪數之語意
 
@@ -53,14 +54,14 @@
 - `issues` 非陣列或任一事項無效即 reject,不讀寫狀態檔(原型把非陣列當成「本輪無事項」,漏傳兩輪即誤報已恢復).
 - 恢復通知為 `{ key, ...事項之欄位, reason, at }`:保留事項保存於狀態檔之欄位(含 `since`、`notifiedAt` 與呼叫端欄位;不含內部計數 `nMiss`),`key`、`reason`、`at` 以恢復之值為準;未寄出者連同欄位保存,至多 `nRecoverKeep` 則;舊版留下之待寄恢復原樣寄出.需求出處:使用端,Gitea #276(使用端要列開始時間與異常期間;1.0.7 以前只保留 `key`、`title`、`reason`、`at`).
 - 事項欄位須於呼叫 `resolveReason` **之前**深複製:回呼收到事項本身,其增改未經遮罩(R-SS-07),且不可序列化之值(如 BigInt)使寫檔拋錯、其後每輪皆敗.`title` 例外,取值時點在呼叫之後(沿用 1.0.7;回呼改寫之 `title` 不再遮,同 1.0.7);其時仍無 `title` 者不帶此鍵(回傳值、交給 `send` 者、狀態檔一致,2026-12-29).
-- 同一行程內對同一狀態檔重疊之 `round` 依呼叫順序先後執行(2026-12-29;`inOrder`,wsemi `pmKeyMutex`,鍵為 `keyOf`:`fsRealPath` 所得之實際位置,Windows 另轉小寫〔檔名之大小寫隨最近一次寫入所給之寫法而變,因寫檔以改名完成〕,同 w-orm-lmdb、w-orm-lowdb、w-dwdata-source;模組層單例故跨實例):前面無人者於呼叫當下即開始(同步 `resolveReason` 且無寄送時之寫入時點不變),各輪成敗互不影響,用畢即移除紀錄.不用 `pmQueue`:其無鍵之概念且每件工作前延遲 1 毫秒.`send`、`resolveReason` 永不完成者使同檔其後各輪一直等待,於其內等待同檔之 `round` 者互相等待,README 載明,不設時限(時限由呼叫端自設,同上).跨行程、同時載入兩份本套件者不排隊.紀錄器之讀改寫為同步,同一行程內不交錯,不需排隊.
+- 同一行程內對同一狀態檔重疊之 `round` 依呼叫順序先後執行(2026-12-29;`inOrder`,wsemi `pmKeyMutex`,鍵為 `keyOf`:`fsRealPath` 所得之實際位置,Windows 另轉小寫〔檔名之大小寫隨最近一次寫入所給之寫法而變,因寫檔以改名完成〕,同 w-orm-lmdb、w-orm-lowdb、w-dwdata-source;模組層單例故跨實例):前面無人者於呼叫當下即開始(`pmKeyMutex` 之 `startNow`;同步 `resolveReason` 且無寄送時之寫入時點不變),各輪成敗互不影響,用畢即移除紀錄.**先登記於佇列才開始執行**(2026-12-31):`send`、`resolveReason` 之同步區段內不等待地再呼叫同檔之 `round` 者排在本輪之後;先執行才登記者,該輪會插隊,其結果隨即被本輪之寫檔蓋掉而 `lastRunMs` 倒退.站點全集(盤點:Grep `inOrder\(|startNow` 於 `src/`):`WSysstateAlarmCore.mjs` 之 `inOrder` 一處定義、`round` 一處使用;不自行計數(wsemi 1.9.132 起提供).不用 `pmQueue`:其無鍵之概念且每件工作前延遲 1 毫秒.`send`、`resolveReason` 永不完成者使同檔其後各輪一直等待,於其內等待同檔之 `round` 者互相等待,README 載明,不設時限(時限由呼叫端自設,同上).跨行程、同時載入兩份本套件者不排隊.紀錄器之讀改寫為同步,同一行程內不交錯,不需排隊.
 - 使用端之資料與回呼以複本隔開(2026-12-29;`snapVal`):`issues` 之欄位於呼叫當下深複製,`now`、`send`、`resolveReason` 於呼叫當下取定;交給 `send` 之 `toNotify`、`recovers` 為複本,標記已通知用內部資料.類別實例原樣沿用(複製會失去私有欄位).站點全集(盤點:Grep `snapVal\(` 於 `src/`,2 處):`pickIssue`、`evaluate` 之 `send`.
 - 通知為至少一次:`send` 回 `true` 後寫檔失敗(該輪 reject)者下一輪再寄;不改為「先標記再寄」(會漏寄).收件端以 `key` 加 `since`(新事項)或 `at`(恢復)去重,README 載明.
 - `err` 為 `send` 拋錯之訊息,拋錯而無訊息者為 `send failed (no message)`,未拋錯者為空字串.
 - `toNotify` 為 `{ key, ...事項之欄位 }`,含 `nMiss`(未改;與恢復通知之差:恢復通知無 `nMiss`、多 `reason`、`at`,且欄位一律為 JSON 值).
 - 站點全集(盤點:Grep `pendingRecover\.push` 於 `src/`):`WSysstateAlarmCore.mjs` 之 `evaluate`(1 處).
 - 狀態檔遭外部改壞(`active` 之項或 `pendingRecover` 之元素非物件、項內自帶異值 `key`)者只略去壞的那幾項,`round` 照常(2026-12-29;`readActive`):修前每輪皆拋錯,告警自此失效.驗證:`test/unit-readerr.test.mjs`〈告警: 狀態檔之active或pendingRecover含非物件之項〉.
-- 驗證:`test/unit-alarm.test.mjs`〈同一事項只通知一次〉〈恢復通知保留事項之欄位〉〈resolveReason於item上之增改〉〈升版前留下之狀態〉〈待寄之恢復只保留最近nRecoverKeep則〉〈事項缺title或title為空字串〉〈恢復待寄時同一事項又成立〉〈憑證遮罩〉〈resolveReason回傳Promise〉〈resolveReason為同步函數時不經await〉;`test/unit-round.test.mjs`(重疊、後一輪進行中時再呼叫、不留排隊紀錄、快照、複本、無 title).
+- 驗證:`test/unit-alarm.test.mjs`〈同一事項只通知一次〉〈恢復通知保留事項之欄位〉〈resolveReason於item上之增改〉〈升版前留下之狀態〉〈待寄之恢復只保留最近nRecoverKeep則〉〈事項缺title或title為空字串〉〈恢復待寄時同一事項又成立〉〈憑證遮罩〉〈resolveReason回傳Promise〉〈resolveReason為同步函數時不經await〉;`test/unit-round.test.mjs`(重疊、後一輪進行中時再呼叫、於 `send` 或 `resolveReason` 內再呼叫、本輪寫檔失敗而其後各輪照常、不留排隊紀錄、快照、複本、無 title).
 
 ## R-SS-06:判斷、opt 讀取、訊息、截斷、讀寫檔一律用 wsemi,不自寫等價實作
 

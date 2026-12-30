@@ -103,7 +103,36 @@ describe('狀態檔之毫秒欄', function() {
         assert.deepEqual([seen.lastFailMs, seen.lastFailAt, seen.lastRunMs], [t0, fmts[0][1](new Date(t0)), t0])
     })
 
-    it('紀錄器每次寫入皆寫timeMs(與time同一時刻), 回傳值與檔案一致; 不得由附加欄位覆寫, keepExtras不當成附加欄位沿用', function() {
+    it('附加欄位給了timeMs者忽略而不讀取其值: 寫出之內容與未給者逐字相同; keepExtras時檔內原有之timeMs不當成附加欄位, 其於檔內之位置不變', function() {
+        for (let keepExtras of [false, true]) {
+            let n = 0
+            let extra = {
+                a: 1,
+                get timeMs() {
+                    n++
+                    return 1
+                },
+                b: 2,
+            }
+            let [given, none] = [extra, { a: 1, b: 2 }].map((inp, k) => {
+                let ms = t0
+                let ss = WSysstate(`${T}/reserved-${keepExtras}-${k}`, { now: () => ms, formatTime: iso, keepExtras })
+                return [() => ss.begin(inp), () => ss.update(inp), () => ss.end(inp), () => ss.fail('e', inp), () => ss.skip('r', inp)].map((f) => {
+                    ms += 1111
+                    f()
+                    return fs.readFileSync(ss.fp, 'utf8')
+                })
+            })
+            assert.deepEqual(given, none)
+            assert.equal(n, 0)
+            for (let c of none) {
+                let ks = Object.keys(JSON.parse(c))
+                assert.equal(ks[ks.indexOf('time') + 1], 'timeMs', `keepExtras ${keepExtras}: ${ks.join()}`)
+            }
+        }
+    })
+
+    it('紀錄器每次寫入皆寫timeMs(與time同一時刻), 回傳值與檔案一致; 附加欄位給了timeMs者亦同', function() {
         let ms = t0
         let ss = WSysstate(`${T}/each`, { now: () => ms, formatTime: iso, keepExtras: true })
         let runs = [() => ss.begin({ timeMs: 1 }), () => ss.update({ timeMs: 1 }), () => ss.end({ timeMs: 1 }), () => ss.fail('e', { timeMs: 1 }), () => ss.skip('r', { timeMs: 1 })]

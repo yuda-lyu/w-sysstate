@@ -289,7 +289,7 @@ fs.rmSync(fd, { recursive: true, force: true })
 - `isDue(minMs, now)` tells whether `minMs` (default 0) milliseconds have passed since the last evaluation.
 - `resolveReason(key, item)` may return a string or a Promise (e.g. an `async` function): `round` waits for it and uses the resolved value as the reason (masked as above). A rejection, a thrown error or an empty result gives `'recovered'`; a Promise that never settles keeps `round` pending (set a timeout in the caller, as for `send`). A synchronous return value is used right away, without waiting.
 - Before evaluating, `round` reads the previous state. A missing file (`ENOENT`) or broken content starts from an empty state (a leading byte order mark is not taken as broken); any other read error (e.g. `EBUSY`, `EACCES`, `EIO`) makes `round` reject without writing and without calling `send` (the error is `Error('operation failed (code EBUSY)')` with the `code` property), because treating a temporary error as "no state" would notify the active issues again and overwrite the state. `read()` and `isDue()` only read, so they still give `{}` and "due".
-- Overlapping calls of `round` on the same state file in one process run one after another in the order they were called, over all instances and spellings of the path; whether an earlier one fails does not matter to the later ones. `issues` and the options (`now` included) are taken when `round` is called, so changing them afterwards has no effect. Consequently a `send` or `resolveReason` that never settles also blocks the later rounds on that file (set a timeout in the caller), and awaiting a `round` on the same file inside `send` or `resolveReason` never ends.
+- Overlapping calls of `round` on the same state file in one process run one after another in the order they were called, over all instances and spellings of the path; whether an earlier one fails does not matter to the later ones. `issues` and the options (`now` included) are taken when `round` is called, so changing them afterwards has no effect. A `round` on the same file called inside `send` or `resolveReason` without awaiting it runs after the current one. A `send` or `resolveReason` that never settles also blocks the later rounds on that file (set a timeout in the caller), and awaiting a `round` on the same file inside `send` or `resolveReason` never ends.
 
 Options (`opt`; unexpected values use the default as above): `nMissRecover` (2), `retryMs` (600000), `nRecoverKeep` (200, max recoveries kept), `now` (clock function), `formatTime` (receives a copy of the Date; changing it does not affect the retry throttling; it must return a non-empty string, otherwise `round` rejects with `invalid opt.formatTime: must return a non-empty string` without writing, because a non-string `notifiedAt` would make an issue look never notified: sent again every round and never recovered), `retries` (3), `debug`, `funLog`. Options of `round(issues, opt)`: `now` (Date or milliseconds), `send`, `resolveReason`, `debug`, `funLog`.
 
@@ -312,6 +312,12 @@ Options (`opt`; unexpected values use the default as above): `nMissRecover` (2),
 - `onChange` that writes on every call, and `send` or `resolveReason` that awaits a `round` on the same file, never end.
 
 ## Breaking changes
+
+### Later than 1.0.31
+
+| Before | Now | What to change |
+|---|---|---|
+| A `round` called without awaiting it inside `send` or `resolveReason` of a `round` on the same file started at once, when no other round was waiting | It runs after the current one, like any other overlapping call | None, unless you relied on its `send` being called before the current round ended |
 
 ### Later than 1.0.30
 
