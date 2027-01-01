@@ -19,9 +19,9 @@ import WSysstateAlarm from './WSysstateAlarm.mjs'
  * 寫入前讀前次之狀態: 檔案不存在(ENOENT)或內容損毀即自空狀態起算(檔首之BOM不算損毀); 其餘讀取錯誤(如EBUSY、EACCES、EIO)拋錯而不寫檔(否則暫時之錯誤會被當成「不存在」, 隨後之寫入使計數歸零); read()為讀取類, 讀不到仍回{}; 不處理多行程同時寫同一狀態檔(呼叫端以執行鎖互斥)
  *
  * 輸入之檢測: fdState為必須參數, 無效即同步拋錯; opt須為一般物件(undefined、null除外; 類別實例與Object.create(原型)者不是), 否則同步拋錯; opt各鍵給了而非預期者視為未給、改用預設(opt.debug為true時另輸出警告, 不含傳入之值), 唯opt.fn為寫入目標, 給了而非單一檔名即同步拋錯;
- * 各方法之inp為可省略之附加欄位物件, 給了而非一般物件(同opt之判定)即同步拋錯且不寫檔; error、fail、skip之訊息可為任意值(Error取其message, 為空者取其cause或errors之文字, 皆無則用預設字樣; 字串原樣; 其餘序列化, 含帶message之物件)
+ * 各方法之inp為可省略之附加欄位物件, 給了而非一般物件(同opt之判定)即同步拋錯且不寫檔; error、fail、skip之訊息可為任意值(Error取其message, 沒有文字者(空字串、undefined、null或讀取拋錯)取其cause或errors之文字, 皆無則用預設字樣; 字串原樣; 其餘序列化, 含帶message之物件)
  *
- * @param {String} fdState 輸入狀態檔所在資料夾非空字串(不含NUL字元), 必須給定, 不存在時於寫入時自動建立
+ * @param {String} fdState 輸入狀態檔所在資料夾非空字串(不含NUL字元), 必須給定, 不存在時於寫入時自動建立; 相對路徑於呼叫本函數當下依工作目錄定案, 其後切換工作目錄不影響各方法之讀寫
  * @param {Object} [opt={}] 輸入設定物件, 預設{}
  * @param {String} [opt.fn='state.json'] 輸入狀態檔名, 須為單一檔名(非空字串, 不含路徑分隔字元與<>:"|?*、控制字元, 不為.與..、不為Windows保留裝置名如CON與NUL、尾端非點或空白; 判定同wsemi chkPath之segment), 預設'state.json'; 寫入目標, 給了而無效即同步拋錯(不改用預設, 否則會改寫同資料夾他任務之狀態檔), undefined、null為未給
  * @param {Number} [opt.nErrKeep=3] 輸入一輪之錯誤摘要保留最後幾則正整數(數字字串亦可), 預設3

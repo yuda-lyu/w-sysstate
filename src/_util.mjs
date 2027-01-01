@@ -41,6 +41,27 @@ let chkPath = (v, name) => {
 }
 
 
+//reFull, Windows之完整路徑: 磁碟代號加分隔字元, 或以兩個分隔字元起首(網路分享與\\?\)
+let reFull = /^(?:[A-Za-z]:[\\/]|[\\/]{2})/
+
+
+//toAbsPath, 狀態檔路徑於建立當下轉為絕對路徑(規則帳本R-SS-13), 於檢測之後呼叫, 其後之讀寫與排隊只用該值, 不受工作目錄之改變影響
+//  已為完整路徑者原樣交回; Windows之其餘者以path.resolve: 只給根或磁碟代號者(/a、C:a)亦須定案, 而系統本即以字面消去..
+//  其他平台只接上工作目錄而不消去..: 其前為目錄連結者, 系統由連結之目標往上, 以字面消去會指到他處
+//  取不到工作目錄者(如該資料夾已被刪除)交回原字串而不拋錯, 由其後之讀寫回報; p為路徑模組, 只供測試指定平台
+let toAbsPath = (fp, p = path) => {
+    try {
+        if (p.sep === '\\') {
+            return reFull.test(fp) ? fp : p.resolve(fp)
+        }
+        return p.isAbsolute(fp) ? fp : `${p.resolve()}/${fp}`
+    }
+    catch (err) {
+        return fp
+    }
+}
+
+
 //chkOpt, opt本身(V4): undefined、null視為未給(回{}), 其餘非一般物件(類別實例、Object.create(原型)、陣列、函數、已撤銷之Proxy等)拋錯(isPlainObj, O1)
 let chkOpt = (opt) => {
     if (opt === undefined || opt === null) {
@@ -84,23 +105,38 @@ let MASK_DEF = 20000
 let MASK_MAX = 2000000
 
 
-//toText, 任意值轉字串: Error(含他領域者)取message, 為空字串者取其cause或errors之文字(Node.js連線至有多個位址之主機而全部失敗時, 所給之AggregateError其message為空, 原因只在errors內), 皆無則為空字串(由各呼叫端用預設字樣); 字串原樣, 其餘序列化(含帶message或cause之物件); 永不拋錯
+//textOf, 非錯誤之值轉字串: 字串原樣, undefined、null為空字串, 其餘序列化(含帶message或cause之物件); 永不拋錯
 //  物件以{ message: 物件 }交getErrorMessage: 其對message為物件者整個序列化(含循環、BigInt之降級), 直接給物件則只取該物件之message
+let textOf = (v) => getErrorMessage(isobj(v) ? { message: v } : v)
+
+
+//toText, 任意值轉字串: Error(含他領域者)取message之文字; 沒有文字者(空字串、undefined、null或讀取拋錯)取其cause或errors之文字(Node.js連線至有多個位址之主機而全部失敗時, 所給之AggregateError其message為空, 原因只在errors內), 皆無則為空字串(由各呼叫端用預設字樣); 永不拋錯
+//  取cause、errors由getErrorMessage: 其於message為空字串時才兩者皆看(undefined者不看errors, null者得'null'), 故message恰為空字串者直接交出, 其餘交message為空字串之替身, 不改原錯誤
 let toText = (v) => {
-    if (isErr(v)) {
-        let m = ''
-        try {
-            m = v.message
-        }
-        catch (err) {
-            return ''
-        }
-        if (m === '') {
-            return getErrorMessage(v)
-        }
-        v = m
+    if (!isErr(v)) {
+        return textOf(v)
     }
-    return getErrorMessage(isobj(v) ? { message: v } : v)
+    let m = null
+    try {
+        m = v.message
+    }
+    catch (err) {}
+    let s = textOf(m)
+    if (s !== '') {
+        return s
+    }
+    if (m === '') {
+        return getErrorMessage(v)
+    }
+    return getErrorMessage({
+        message: '',
+        get cause() {
+            return v.cause
+        },
+        get errors() {
+            return v.errors
+        },
+    })
 }
 
 
@@ -288,6 +324,7 @@ let writeJson = (fp, obj, { fs, retries, pretty }) => {
 export {
     formatTimeDef,
     chkPath,
+    toAbsPath,
     chkOpt,
     chkInp,
     snapArr,

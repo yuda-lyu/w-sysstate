@@ -129,6 +129,7 @@ fs.rmSync(fd, { recursive: true, force: true })
 - ES module: `import WSysstate from 'w-sysstate'`; the other parts are attached to the default export: `WSysstate.judgeStale`, `WSysstate.WSysstateAlarm`, `WSysstate.readSysstate`. They can also be imported directly: `import judgeStale from 'w-sysstate/src/judgeStale.mjs'`, `import WSysstateAlarm from 'w-sysstate/src/WSysstateAlarm.mjs'`, `import readSysstate from 'w-sysstate/src/readSysstate.mjs'`.
 - CommonJS: `const WSysstate = require('w-sysstate')` (`main` is `dist/w-sysstate.umd.js`).
 - There is no named export: `dist` is UMD, and mixing named and default exports would make the default import return an object instead of the function.
+- `fdState` and `fpState` may be relative paths. They are resolved against the working directory at the moment the recorder or the alarm is created, and every later read and write uses that file, also after `process.chdir()`. The `fp` they return is still the path as given (for the recorder, `fdState` joined with `fn`): resolve it yourself if you use it after changing the working directory. `readSysstate(fp)` reads once, with the working directory of that call.
 
 ## State recorder `WSysstate(fdState, opt)`
 
@@ -188,7 +189,7 @@ Methods:
 |---|---|
 | `begin(inp)` | Starts a round and writes `running`. If the previous state is still `running` (the previous round was killed, e.g. by a timeout), the previous round is counted as a failed round when `opt.detectInterrupted` is true (default) |
 | `update(inp)` | Writes progress (`running`) |
-| `error(msg)` | Records an error of this round (an Error: its `message`, also when it comes from another realm, or the text of its `cause` or `errors` when the `message` is empty, e.g. the `AggregateError` of a failed connection to a host with several addresses; a string as is; other values serialized, including plain objects with a `message`; no text at all: `error (no message)`), returns the number of errors of this round; does not write |
+| `error(msg)` | Records an error of this round (an Error: its `message`, also when it comes from another realm, or the text of its `cause` or `errors` when the `message` has no text (empty, `undefined`, `null`, or not readable), e.g. the `AggregateError` of a failed connection to a host with several addresses; a string as is; other values serialized, including plain objects with a `message`; no text at all: `error (no message)`), returns the number of errors of this round; does not write |
 | `end(inp)` | Ends a round |
 | `fail(errMsg, inp)` | Ends a round with one error (empty message: `round failed (no message)`) |
 | `skip(reason, inp)` | Marks the round as skipped (e.g. another process holds the lock); consecutive failures are kept |
@@ -284,7 +285,7 @@ fs.rmSync(fd, { recursive: true, force: true })
 - The state file keeps the time of the last evaluation and of the last failed send both as strings (`lastRunAt`, `lastFailAt`; format by `opt.formatTime`) and in milliseconds (`lastRunMs`, `lastFailMs`; after a successful send `''` and `null`). `isDue` and the throttling use the milliseconds, whatever `opt.formatTime` returns; a file without them (written by 1.0.30 or earlier) is judged by the strings.
 - `send` as `null` (or not a function; e.g. no recipients) keeps the issues waiting.
 - `issues` is required: when it is not an array, or any issue is not a plain object with a non-empty string `key`, `round` rejects and does not read or write the state file (a forgotten or broken `issues` would otherwise make active issues "recover"). The same key given twice: the last one wins.
-- `key` is an identifier and is stored as given: any non-empty string, including names of object prototype members such as `__proto__`, `constructor` or `toString` (do not put credentials in it; masking could merge different issues). With 1.0.8 or earlier such issues were stored without `since` and never recovered (`__proto__` was not stored at all). After upgrading, the stuck ones are handled as usual again (a notified one is recovered, a not yet notified one is removed silently, when it no longer holds); those written by the earlier versions still have no `since`, it is not filled in. The other string fields of an issue (`title`, `detail`, ...), the recovery reason, and `err` returned by `round` are masked for credentials before being stored or returned, without being shortened (only text over 2,000,000 characters keeps its first part); non-string fields are stored as given, except that a function named `toJSON` is dropped (it would replace the whole issue in the file). A circular reference or a `BigInt` makes `round` reject without writing.
+- `key` is an identifier and is stored as given: any non-empty string, including names of object prototype members such as `__proto__`, `constructor` or `toString` (do not put credentials in it; masking could merge different issues). With 1.0.8 or earlier such issues were stored without `since` and never recovered (`__proto__` was not stored at all). After upgrading, the stuck ones are handled as usual again (a notified one is recovered, a not yet notified one is removed silently, when it no longer holds); those written by the earlier versions still have no `since`, it is not filled in. The other string fields of an issue (`title`, `detail`, ...), the recovery reason, and `err` returned by `round` are masked for credentials before being stored or returned, without being shortened (only text over 2,000,000 characters keeps its first part); non-string fields are stored as given, except that a function named `toJSON` is dropped (it would replace the whole issue in the file). Members that are not enumerable are not supported: they are not kept in an issue or in the objects nested in it, e.g. a `toJSON` defined with `Object.defineProperty`. A circular reference or a `BigInt` makes `round` reject without writing.
 - `err` is the message of the error thrown by `send` (`send failed (no message)` when it has none), and an empty string when nothing was thrown.
 - `isDue(minMs, now)` tells whether `minMs` (default 0) milliseconds have passed since the last evaluation.
 - `resolveReason(key, item)` may return a string or a Promise (e.g. an `async` function): `round` waits for it and uses the resolved value as the reason (masked as above). A rejection, a thrown error or an empty result gives `'recovered'`; a Promise that never settles keeps `round` pending (set a timeout in the caller, as for `send`). A synchronous return value is used right away, without waiting.
@@ -312,6 +313,13 @@ Options (`opt`; unexpected values use the default as above): `nMissRecover` (2),
 - `onChange` that writes on every call, and `send` or `resolveReason` that awaits a `round` on the same file, never end.
 
 ## Breaking changes
+
+### Later than 1.0.32
+
+| Before | Now | What to change |
+|---|---|---|
+| A relative `fdState` or `fpState` was resolved at each read and write, so after `process.chdir()` another file was read and overwritten (a waiting `round` included) | It is resolved once, when `WSysstate` or `WSysstateAlarm` is called | None, unless you relied on it following the working directory: then create the recorder or the alarm again after changing it. A returned `fp` is unchanged, so give `readSysstate` an absolute path if the working directory may have changed |
+| An Error whose `message` is `undefined`, `null` or not readable was recorded with the default text (e.g. `error (no message)`) although it had a `cause` or `errors` | The text of its `cause` or `errors` is recorded, as for an empty `message` | None, unless you compare with the default text |
 
 ### Later than 1.0.31
 

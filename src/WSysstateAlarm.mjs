@@ -13,7 +13,7 @@ import WSysstateAlarmCore from './WSysstateAlarmCore.mjs'
  * - send失敗(回傳非true或拋錯)後opt.retryMs內不再嘗試; 寄送前先寫入狀態並記失敗時間(成功才清除), send卡住而被呼叫端之時限結束時, 下一輪亦依失敗時間節流, 不致每輪卡住
  * - 前次評估與寄送失敗之時刻另存毫秒數lastRunMs、lastFailMs(成功寄送後為null), isDue與節流以其判定(不受opt.formatTime影響), 沒有者(舊版所寫)才解析lastRunAt、lastFailAt
  * - 寄送之內容格式(標題、收件人)由呼叫端於send內決定; 無法寄送(如未設收件人)時呼叫端傳send為null, 事項保留待通知
- * - 事項之key為識別字原樣保存(任意非空字串, 與物件原型屬性同名如'__proto__'、'constructor'、'toString'者亦同; 勿放入憑證); 其餘字串欄位(title、detail等)、恢復理由與round回傳之err經wsemi maskDiagText遮憑證後才保存或回傳, 不截短(逾2000000字元者只留前段); 非字串欄位原樣, 唯名為toJSON之函數不取; 循環參照或BigInt者使round reject而不寫檔
+ * - 事項之key為識別字原樣保存(任意非空字串, 與物件原型屬性同名如'__proto__'、'constructor'、'toString'者亦同; 勿放入憑證); 其餘字串欄位(title、detail等)、恢復理由與round回傳之err經wsemi maskDiagText遮憑證後才保存或回傳, 不截短(逾2000000字元者只留前段); 非字串欄位原樣, 唯名為toJSON之函數不取, 不可列舉之成員(含巢狀物件內者)不支援; 循環參照或BigInt者使round reject而不寫檔
  * - 1.0.8(含)以前以原型屬性名為key之事項缺since且永不恢復('__proto__'則完全未保存); 升版後卡住者照常處理(不成立時, 已通知者恢復、未通知者靜默移除), 該等版本寫下之事項不補造since
  * - round之issues為必須參數: 非陣列、或任一事項非一般物件(類別實例與Object.create(原型)者不是)或缺非空字串key時reject且不讀寫狀態檔(本輪不評估; 避免漏傳或錯傳事項而誤判恢復)
  * - round讀前次之狀態: 檔案不存在(ENOENT)或內容損毀即自空狀態起算(檔首之BOM不算損毀); 其餘讀取錯誤(如EBUSY、EACCES、EIO)reject而不寫檔、不呼叫send(否則暫時之錯誤會被當成「不存在」, 已通知之事項被重複通知並覆寫); read()與isDue()為讀取類, 讀不到仍回{}與視為到期
@@ -21,7 +21,7 @@ import WSysstateAlarmCore from './WSysstateAlarmCore.mjs'
  * - 同一行程內對同一狀態檔(依實際位置, 不論實例)重疊呼叫round者依呼叫順序執行, 前一輪結束才開始後一輪(其成敗不影響後一輪); issues、round之opt與now於呼叫當下取定. 故send或resolveReason永不完成者, 同檔其後各輪一直等待; 於send或resolveReason內呼叫同一狀態檔之round而不等待者, 該輪排在本輪之後; 勿於其內等待(互相等待)
  * - 寫入一律原子(同WSysstate); 不處理多行程同時寫同一狀態檔(呼叫端以執行鎖互斥)
  *
- * @param {String} fpState 輸入狀態檔路徑非空字串(不含NUL字元), 必須給定
+ * @param {String} fpState 輸入狀態檔路徑非空字串(不含NUL字元), 必須給定; 相對路徑於呼叫本函數當下依工作目錄定案, 其後切換工作目錄不影響各方法之讀寫(含排隊中之round)
  * @param {Object} [opt={}] 輸入設定物件, 預設{}
  * @param {Number} [opt.nMissRecover=2] 輸入連續幾次不成立才算恢復正整數(數字字串亦可), 預設2
  * @param {Number} [opt.retryMs=600000] 輸入send失敗後幾毫秒內不再嘗試非負整數(數字字串亦可), 預設600000

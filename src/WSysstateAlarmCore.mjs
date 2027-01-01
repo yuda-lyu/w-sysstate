@@ -9,7 +9,7 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 import oo from 'wsemi/src/oo.mjs'
 import fsRealPath from 'wsemi/src/fsRealPath.mjs'
 import pmKeyMutex from 'wsemi/src/pmKeyMutex.mjs'
-import { chkPath, chkOpt, snapArr, snapVal, maskText, isTimeVal, toDate, msOf, getClock, rdInt, rdFun, rdFormatTime, readJson, readJsonStrict, writeJson } from './_util.mjs'
+import { chkPath, toAbsPath, chkOpt, snapArr, snapVal, maskText, isTimeVal, toDate, msOf, getClock, rdInt, rdFun, rdFormatTime, readJson, readJsonStrict, writeJson } from './_util.mjs'
 
 
 //RECOVERED, MSG_NO_SEND_MSG, 預設之恢復理由, 與寄送拋錯而無訊息時之字樣
@@ -98,15 +98,18 @@ function WSysstateAlarmCore(fpState, opt, fs) {
     let fmt = rdFormatTime(rd)
     let retries = rdInt(rd, 'retries', 3, 0)
 
+    //fpAbs, 於建立當下轉絕對路徑, 其後之讀寫與排隊(排隊者輪到時亦然)只用該值(R-SS-13)
+    let fpAbs = toAbsPath(fpState)
+
     //read, 讀狀態(讀取類: 不存在、讀不到或損毀回{}, 載明行為)
     let read = () => {
-        let o = readJson(fpState, fs)
+        let o = readJson(fpAbs, fs)
         return isobj(o) ? o : {}
     }
 
     //readPrev, 寫入前讀前次之狀態: 不存在(ENOENT)或損毀自空狀態起算; 其餘讀取錯誤(EBUSY、EACCES、EIO等)拋錯而不寫檔(否則暫時之錯誤被當成不存在, 已通知之事項被重複通知並覆寫; R-SS-08)
     let readPrev = () => {
-        let o = readJsonStrict(fpState, fs)
+        let o = readJsonStrict(fpAbs, fs)
         return isobj(o) ? o : {}
     }
 
@@ -158,7 +161,7 @@ function WSysstateAlarmCore(fpState, opt, fs) {
         let send = r('send', null, isfun, 'a function or null', 'null')
         let resolveReason = r('resolveReason', () => RECOVERED, isfun, 'a function', `'${RECOVERED}'`)
 
-        return inOrder(keyOf(fpState), () => evaluate({ kpIss, d, sNow, send, resolveReason }))
+        return inOrder(keyOf(fpAbs), () => evaluate({ kpIss, d, sNow, send, resolveReason }))
     }
 
     //evaluate, 評估一輪之本體(引數皆已檢測並取定)
@@ -226,7 +229,7 @@ function WSysstateAlarmCore(fpState, opt, fs) {
         let next = { ...prev, active, pendingRecover, lastRunAt: sNow, lastRunMs: d.getTime() }
         let res = { sent: false, reason: 'nothing', toNotify, recovers: [...pendingRecover], nActive: Object.keys(active).length, err: '' }
 
-        let save = (o) => writeJson(fpState, o, { fs, retries, pretty: true })
+        let save = (o) => writeJson(fpAbs, o, { fs, retries, pretty: true })
 
         if (toNotify.length === 0 && pendingRecover.length === 0) {
             save(next)

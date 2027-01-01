@@ -26,9 +26,9 @@ let rec = (v, opt = {}, how = 'error') => {
     return JSON.parse(fs.readFileSync(ss.fp, 'utf8')).errMsg
 }
 
-//mkErr, message為任意值之Error
-let mkErr = (message) => {
-    let e = new Error('x')
+//mkErr, message為任意值之Error(opt同Error之第二引數, 可給cause)
+let mkErr = (message, opt) => {
+    let e = new Error('x', opt)
     e.message = message
     return e
 }
@@ -62,6 +62,18 @@ describe('呼叫端訊息之轉換、遮罩與截長', function() {
     }
     let revoked = Proxy.revocable({}, {})
     revoked.revoke()
+    //PrvErr, 其cause存於私有欄位者: 須以原錯誤為讀取對象才取得到
+    class PrvErr extends Error {
+        #c = new Error('root')
+        get cause() {
+            return this.#c
+        }
+    }
+    let prv = new PrvErr('x')
+    prv.message = undefined
+    //loop, 訊息為空而cause鏈繞回自身者: 自身之errors不重複列入
+    let loop = Object.assign(new Error(''), { errors: [new Error('e1')] })
+    loop.cause = new Error('mid', { cause: loop })
     let cases = [
         ['字串', 'abc', 'abc'],
         ['空字串', '', NO],
@@ -82,6 +94,17 @@ describe('呼叫端訊息之轉換、遮罩與截長', function() {
         ['Error之message為物件', mkErr({ a: 1, message: 'in' }), '{"a":1,"message":"in"}'],
         ['Error之message為undefined', mkErr(undefined), NO],
         ['Error之message讀取即拋錯', bad(new Error('x'), 'message'), NO],
+        ['Error之message為undefined而有cause', mkErr(undefined, { cause: new Error('root') }), 'root'],
+        ['Error之message為null而有cause', mkErr(null, { cause: new Error('root') }), 'root'],
+        ['Error之message讀取即拋錯而有cause', bad(new Error('x', { cause: new Error('root') }), 'message'), 'root'],
+        ['Error之message為undefined而cause與errors皆讀取即拋錯', bad(bad(mkErr(undefined), 'cause'), 'errors'), NO],
+        ['Error之message為undefined而cause之訊息含憑證', mkErr(undefined, { cause: new Error('ftp://u1:Pw1secret@h1/p') }), 'ftp://***@h1/p'],
+        ['AggregateError之message為undefined', Object.assign(new AggregateError([new Error('e1'), new Error('e2')]), { message: undefined }), 'e1; e2'],
+        ['Error之訊息為空而cause存於私有欄位', new PrvErr(''), 'root'],
+        ['Error之message為undefined而cause存於私有欄位', prv, 'root'],
+        ['Error之訊息為空而cause鏈繞回自身', loop, 'mid'],
+        ['Error之message為物件而有cause', mkErr({ a: 1 }, { cause: new Error('root') }), '{"a":1}'],
+        ['Error之message為數字而有cause', mkErr(0, { cause: new Error('root') }), '0'],
         ['帶message之一般物件', { message: 'boom', code: 7 }, '{"message":"boom","code":7}'],
         ['message為空字串之一般物件', { message: '' }, '{"message":""}'],
         ['帶cause之一般物件', { cause: 'c' }, '{"cause":"c"}'],

@@ -9,7 +9,7 @@ import { chkPath, readJson, normState } from './_util.mjs'
  *
  * fp為必須參數, 非非空字串或含NUL字元即同步拋錯(無效路徑不當成不存在, 輸入參數之檢測機制P4)
  *
- * @param {String} fp 輸入狀態檔路徑非空字串, 必須給定
+ * @param {String} fp 輸入狀態檔路徑非空字串, 必須給定; 相對路徑依呼叫當下之工作目錄
  * @returns {Object} 回傳狀態物件
  * @throws {Error} fp無效時throw Error('invalid fp: must be a non-empty string')或('invalid fp: must not contain a NUL character')
  * @example

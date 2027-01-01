@@ -16,12 +16,14 @@
 | R-SS-10 | 只有預設匯出;建置與標準檔依 dspec | `test/unit-recorder.test.mjs`〈預設匯出〉 |
 | R-SS-11 | 以呼叫端給之任意字串為鍵之物件不含原型 | `test/unit-alarm.test.mjs`、`test/unit-judgeStale.test.mjs` |
 | R-SS-12 | 預設時間字串與時間值之範圍;判定用毫秒欄 | `test/unit-time.test.mjs`、`test/unit-ms.test.mjs`、`test/unit-recorder.test.mjs` |
+| R-SS-13 | 相對路徑於建立當下定案 | `test/unit-cwd.test.mjs` |
 
 ## R-SS-01:狀態檔之保留欄位由套件維護,呼叫端不得覆寫
 
 - `state`、`time`、`timeMs`、`timeStart`、`timeEnd`、`durationMs`、`nRun`、`nFail`、`nFailTotal`、`timeLastOk`、`timeLastErr`、`errMsg`、`skipReason`、`history` 為保留欄位;呼叫端之 `inp` 含之即忽略(`src/WSysstateCore.mjs` 之 `RESERVED`、`pickExtras`).附加欄位為呼叫端之資料,原樣寫入(不遮罩).
 - 保留欄位各有兩個可觀察之作用(2026-12-31):呼叫端給之值不被讀取(存取器不觸發),且 `keepExtras` 時檔內原有者不當成附加欄位沿用而改變鍵之次序.`timeMs` 之值隨後必由本輪之值蓋過,故只比對其值之測試分不出它在不在 `RESERVED` 內;須比對整份檔案文字與存取次數.
 - 附加欄位之值為函數者不取,各鍵只讀一次(2026-12-29):名為 `toJSON` 者置於頂層會使整個狀態檔被其回傳值取代;巢狀物件自帶 `toJSON` 者依 JSON 標準,循環參照與 `BigInt` 拋錯而不更動原檔(內部狀態亦不變).同形站點(把呼叫端之鍵值展開到寫檔物件者;盤點:Grep `Object\.keys\(i(np|t)\)` 於 `src/`):`WSysstateCore.mjs` 之 `pickExtras`、`WSysstateAlarmCore.mjs` 之 `pickIssue`(只略過名為 `toJSON` 之函數:其他函數欄位照舊交給 `send`,寫檔時由 JSON 略去)——已套.
+- 事項欄位之不可列舉成員不支援(2027-01-01 裁定,README 載明):`snapVal` 之複本只含可列舉者,故巢狀物件以不可列舉方式所帶之 `toJSON` 不生效.要以 `toJSON` 決定寫入內容者,由呼叫端先轉為一般資料.
 - 驗證:`test/unit-recorder.test.mjs`〈保留欄位不得由inp覆寫〉〈附加欄位之值為函數者〉〈附加欄位內巢狀物件自帶toJSON者〉〈附加欄位之各鍵只讀一次〉;`test/unit-round.test.mjs`〈事項帶名為toJSON之函數者〉〈事項欄位為類別實例〉;`test/unit-ms.test.mjs`〈附加欄位給了timeMs者忽略而不讀取其值〉.
 
 ## R-SS-02:連續失敗輪數之語意
@@ -54,7 +56,7 @@
 - `issues` 非陣列或任一事項無效即 reject,不讀寫狀態檔(原型把非陣列當成「本輪無事項」,漏傳兩輪即誤報已恢復).
 - 恢復通知為 `{ key, ...事項之欄位, reason, at }`:保留事項保存於狀態檔之欄位(含 `since`、`notifiedAt` 與呼叫端欄位;不含內部計數 `nMiss`),`key`、`reason`、`at` 以恢復之值為準;未寄出者連同欄位保存,至多 `nRecoverKeep` 則;舊版留下之待寄恢復原樣寄出.需求出處:使用端,Gitea #276(使用端要列開始時間與異常期間;1.0.7 以前只保留 `key`、`title`、`reason`、`at`).
 - 事項欄位須於呼叫 `resolveReason` **之前**深複製:回呼收到事項本身,其增改未經遮罩(R-SS-07),且不可序列化之值(如 BigInt)使寫檔拋錯、其後每輪皆敗.`title` 例外,取值時點在呼叫之後(沿用 1.0.7;回呼改寫之 `title` 不再遮,同 1.0.7);其時仍無 `title` 者不帶此鍵(回傳值、交給 `send` 者、狀態檔一致,2026-12-29).
-- 同一行程內對同一狀態檔重疊之 `round` 依呼叫順序先後執行(2026-12-29;`inOrder`,wsemi `pmKeyMutex`,鍵為 `keyOf`:`fsRealPath` 所得之實際位置,Windows 另轉小寫〔檔名之大小寫隨最近一次寫入所給之寫法而變,因寫檔以改名完成〕,同 w-orm-lmdb、w-orm-lowdb、w-dwdata-source;模組層單例故跨實例):前面無人者於呼叫當下即開始(`pmKeyMutex` 之 `startNow`;同步 `resolveReason` 且無寄送時之寫入時點不變),各輪成敗互不影響,用畢即移除紀錄.**先登記於佇列才開始執行**(2026-12-31):`send`、`resolveReason` 之同步區段內不等待地再呼叫同檔之 `round` 者排在本輪之後;先執行才登記者,該輪會插隊,其結果隨即被本輪之寫檔蓋掉而 `lastRunMs` 倒退.站點全集(盤點:Grep `inOrder\(|startNow` 於 `src/`):`WSysstateAlarmCore.mjs` 之 `inOrder` 一處定義、`round` 一處使用;不自行計數(wsemi 1.9.132 起提供).不用 `pmQueue`:其無鍵之概念且每件工作前延遲 1 毫秒.`send`、`resolveReason` 永不完成者使同檔其後各輪一直等待,於其內等待同檔之 `round` 者互相等待,README 載明,不設時限(時限由呼叫端自設,同上).跨行程、同時載入兩份本套件者不排隊.紀錄器之讀改寫為同步,同一行程內不交錯,不需排隊.
+- 同一行程內對同一狀態檔重疊之 `round` 依呼叫順序先後執行(2026-12-29;`inOrder`,wsemi `pmKeyMutex`,鍵為 `keyOf`:建立當下所定之絕對路徑(R-SS-13)經 `fsRealPath` 所得之實際位置,Windows 另轉小寫〔檔名之大小寫隨最近一次寫入所給之寫法而變,因寫檔以改名完成〕,同 w-orm-lmdb、w-orm-lowdb、w-dwdata-source;模組層單例故跨實例):前面無人者於呼叫當下即開始(`pmKeyMutex` 之 `startNow`;同步 `resolveReason` 且無寄送時之寫入時點不變),各輪成敗互不影響,用畢即移除紀錄.**先登記於佇列才開始執行**(2026-12-31):`send`、`resolveReason` 之同步區段內不等待地再呼叫同檔之 `round` 者排在本輪之後;先執行才登記者,該輪會插隊,其結果隨即被本輪之寫檔蓋掉而 `lastRunMs` 倒退.站點全集(盤點:Grep `inOrder\(|startNow` 於 `src/`):`WSysstateAlarmCore.mjs` 之 `inOrder` 一處定義、`round` 一處使用;不自行計數(wsemi 1.9.132 起提供).不用 `pmQueue`:其無鍵之概念且每件工作前延遲 1 毫秒.`send`、`resolveReason` 永不完成者使同檔其後各輪一直等待,於其內等待同檔之 `round` 者互相等待,README 載明,不設時限(時限由呼叫端自設,同上).跨行程、同時載入兩份本套件者不排隊.紀錄器之讀改寫為同步,同一行程內不交錯,不需排隊.
 - 使用端之資料與回呼以複本隔開(2026-12-29;`snapVal`):`issues` 之欄位於呼叫當下深複製,`now`、`send`、`resolveReason` 於呼叫當下取定;交給 `send` 之 `toNotify`、`recovers` 為複本,標記已通知用內部資料.類別實例原樣沿用(複製會失去私有欄位).站點全集(盤點:Grep `snapVal\(` 於 `src/`,2 處):`pickIssue`、`evaluate` 之 `send`.
 - 通知為至少一次:`send` 回 `true` 後寫檔失敗(該輪 reject)者下一輪再寄;不改為「先標記再寄」(會漏寄).收件端以 `key` 加 `since`(新事項)或 `at`(恢復)去重,README 載明.
 - `err` 為 `send` 拋錯之訊息,拋錯而無訊息者為 `send failed (no message)`,未拋錯者為空字串.
@@ -76,11 +78,11 @@
 ## R-SS-07:呼叫端之訊息遮憑證(診斷輸出與遮罩 D3;比照排程調度類不套 D2)
 
 - 經 `src/_util.mjs` 之 `maskText`:先轉文字(`toText`)再 `maskDiagText`(只遮憑證:網址帳密、password=／token= 等鍵值、Bearer),遮罩套在最後之字串.
-- 轉文字(2026-12-29):`Error`(wsemi `isErr`,含他領域者與 `AggregateError`)取其 `message`;為空字串者取其 `cause` 或 `errors` 之文字(wsemi `getErrorMessage`,同 1.0.30),皆無則為空:Node.js 連線至有多個位址之主機而全部失敗時,`AggregateError` 之 `message` 為空,原因只在 `errors` 內,只用預設字樣即失去原因;字串原樣;其餘序列化,含帶 `message` 之一般物件與類別實例(以 `{ message: 物件 }` 交 `getErrorMessage`,沿用其循環、`BigInt` 之降級).空訊息之字樣:`error` 為 `error (no message)`、`fail` 為 `round failed (no message)`、`send` 拋錯為 `send failed (no message)`、恢復理由為 `recovered`、`skip` 之理由為空字串.
+- 轉文字(2026-12-29;「沒有文字」之範圍 2027-01-01 改):`Error`(wsemi `isErr`,含他領域者與 `AggregateError`)取其 `message` 之文字;`message` 沒有文字者(空字串、`undefined`、`null`、讀取拋錯)取其 `cause` 或 `errors` 之文字(wsemi `getErrorMessage`),皆無則為空.判準為「不是非空字串者一律再看 `cause`、`errors`」,不得只判恰為空字串;`message` 為物件等其他值者照舊序列化.因 `getErrorMessage` 只在 `message` 恰為空字串時兩者皆看,故交其 `message` 為空字串、`cause` 與 `errors` 同原錯誤之替身,不改原錯誤.理由:Node.js 連線至有多個位址之主機而全部失敗時,`AggregateError` 之 `message` 為空,原因只在 `errors` 內,只用預設字樣即失去原因;字串原樣;其餘序列化,含帶 `message` 之一般物件與類別實例(以 `{ message: 物件 }` 交 `getErrorMessage`,沿用其循環、`BigInt` 之降級).空訊息之字樣:`error` 為 `error (no message)`、`fail` 為 `round failed (no message)`、`send` 拋錯為 `send failed (no message)`、恢復理由為 `recovered`、`skip` 之理由為空字串.
 - 遮罩不截短:`maxInput` 依輸入長度給(wsemi 預設逾 20000 字元即截短並加註記;上限 2000000,逾此者只留前段,README 載明).截長只由 `errMsgMaxLen` 決定,於遮罩後套用:總長含 `...` 不超過該值,不大於 3 者直接截斷,不切開代理對;有效範圍 1～4294967295(wsemi `strTruncate` 之上限,逾此其拋錯而使 `end`、`fail` 寫不出).站點全集(盤點:Grep `cutErrMsg\(|strTruncate\(` 於 `src/`):`WSysstateCore.mjs` 之 `finish`(1 處,定義 1 處).
 - 站點全集(盤點:Grep `maskText\(` 於 `src/`):紀錄器 `error`、`fail`、`skip`(3 處;`errMsg`、`history[].errMsg`、`getRound().errMsgs` 由 `error`／`fail` 之已遮文字組成);告警 `pickIssue` 之字串欄位(key 除外)、恢復理由、`send` 之錯誤(3 處);`writeJson` 之 `leftovers` 訊息(1 處).寫檔失敗之錯誤經 `maskErr`(`maskDiagErr`).
 - 刻意不遮:事項之 `key`(識別字,遮罩可使不同事項合併;README 載明勿放憑證)、紀錄器之附加欄位(呼叫端之資料)、事項之非字串欄位.
-- 驗證:`test/unit-recorder.test.mjs`〈憑證遮罩〉(含 wsemi 共用語料 T07 之接線)、`test/unit-alarm.test.mjs`〈憑證遮罩〉;`test/unit-message.test.mjs`(各型別之表、長文字、截長).
+- 驗證:`test/unit-recorder.test.mjs`〈憑證遮罩〉(含 wsemi 共用語料 T07 之接線)、`test/unit-alarm.test.mjs`〈憑證遮罩〉;`test/unit-message.test.mjs`(各型別之表、長文字、截長、`message` 沒有文字之各種情形).
 
 ## R-SS-08:輸入之檢測與失敗通道
 
@@ -135,3 +137,12 @@
 - 自訂 `formatTime` 之回傳須為非空字串,否則使用時拋錯(其值寫入時間欄;告警之 `notifiedAt` 非字串即永被視為未通知),判定見 R-SS-08〈函數型選項回傳無效〉條;預設函數不經此檢查.
 - 時區:本套件寫出之時間字串帶位移、逾時與節流以毫秒差計算,結果不隨主機時區;呼叫端自訂 `formatTime`／`getTime` 回傳不帶位移之字串時依 `Date.parse` 解讀(含時刻者以主機本地時間;只有日期之 `YYYY-MM-DD` 依 ECMAScript 視為 UTC 午夜).
 - 驗證:`test/unit-time.test.mjs`(多時區以子行程 `env.TZ` 執行並斷言位移確已生效、閏日、跨月跨年、夏令起訖、整日跳過、年份 0000～0999、歷史之地方平時、年份超出 0000～9999 之拋錯、不寫檔、不呼叫 `onChange`／`send` 及依本地時間之年界、超出 `Date` 範圍與界上之值、狀態檔內之超界值、〈自訂formatTime收到副本…〉三案);`test/unit-ms.test.mjs`(毫秒欄);`test/unit-recorder.test.mjs`〈預設時間格式…〉.
+
+## R-SS-13:相對路徑於建立當下定案
+
+- 收路徑之函數先檢測(`chkPath`)再以 `toAbsPath` 轉絕對,於檢測之後、任何等待之前為之;其後之讀、寫與排隊鍵只用轉後之值(2027-01-01).`WSysstate`、`WSysstateAlarm` 之「當下」為建立時而非各方法之呼叫時:同一實例之 `read`、`isDue`、`round` 須指同一檔,否則讀到他檔之狀態而重複通知.未定案者,排隊中之 `round` 輪到時工作目錄若已改變,會讀寫他處之檔,並覆寫其內容.
+- 回傳值 `fp` 維持所給之字串(紀錄器為 `fdState` 與 `fn` 所接者),不改成絕對路徑;錯誤訊息不含路徑(`maskErr`),不受影響.
+- `toAbsPath` 之轉法:已為完整路徑者原樣交回(不正規化,故給絕對路徑者之行為不變);Windows 之其餘者用 `path.resolve`,含只給根(`/a`)或磁碟代號(`C:a`)者——`path.isAbsolute('/a')` 於 Windows 為真,但仍取決於當下之磁碟,不可據以略過;其他平台只接上工作目錄而不消去 `..`(其前為目錄連結者,以字面消去會指到他處).取不到工作目錄者(資料夾已被刪除)交回原字串,由其後之讀寫回報.
+- 站點全集(盤點:`git grep -n --untracked -e fpAbs -e toAbsPath -- src`):定案 2 處(`WSysstateCore.mjs`、`WSysstateAlarmCore.mjs`);使用 `fpAbs` 者 7 處——紀錄器 `read`、`readPrev`、`writeJson`,告警 `read`、`readPrev`、`keyOf`、`writeJson`——已套.反查(應為空):`git grep -nE --untracked "(readJson|readJsonStrict|keyOf|writeJson)[(](fp|fpState)," -- src/WSysstateCore.mjs src/WSysstateAlarmCore.mjs`.
+- 刻意不套:`readSysstate(fp)` 為單次同步讀取,檢測至讀檔之間沒有等待,工作目錄不可能改變.`keyOf` 內之 `path.resolve` 為 `fsRealPath` 失敗時之後備,所收已為絕對路徑.
+- 驗證:`test/unit-cwd.test.mjs`(以子行程切換工作目錄,見 `test/tools/cwdRunner.mjs`;兩個資料夾各有內容不同之同名狀態檔,斷言他處者位元不變).
