@@ -31,6 +31,10 @@ let revoked = () => {
     return p.proxy
 }
 
+//BLANKS, 本身或其中一段為純空白(含全形、不換行空白)之路徑與其訊息
+let BLANKS = [[' ', 'must be a non-blank string'], ['\t', 'must be a non-blank string'], ['\u3000', 'must be a non-blank string'], ['\u00a0', 'must be a non-blank string'], ['./a/ /b.json', 'must not contain a blank path segment'], ['a/\u3000', 'must not contain a blank path segment']]
+
+
 describe('WSysstate 狀態紀錄器', function() {
 
     before(function() {
@@ -264,6 +268,9 @@ describe('WSysstate 狀態紀錄器', function() {
         for (let v of [undefined, '', null, 5, {}, ['a'], 'a\0b', revoked()]) {
             assert.throws(() => WSysstate(v), /^Error: invalid fdState: must (be a non-empty string|not contain a NUL character)$/)
         }
+        for (let [v, msg] of BLANKS) {
+            assert.throws(() => WSysstate(v), { message: `invalid fdState: ${msg}` })
+        }
         let c = mk('inp')
         c.ss.begin({ a: 1 })
         let before = c.raw()
@@ -282,6 +289,9 @@ describe('WSysstate 狀態紀錄器', function() {
 
         for (let v of [undefined, '', null, 5, {}, 'a\0b', revoked()]) {
             assert.throws(() => readSysstate(v), /^Error: invalid fp: must (be a non-empty string|not contain a NUL character)$/)
+        }
+        for (let [v, msg] of BLANKS) {
+            assert.throws(() => readSysstate(v), { message: `invalid fp: ${msg}` })
         }
     })
 

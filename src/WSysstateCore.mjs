@@ -4,9 +4,10 @@ import isfun from 'wsemi/src/isfun.mjs'
 import dtpick from 'wsemi/src/dtpick.mjs'
 import strTruncate from 'wsemi/src/strTruncate.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import pmConvertResolve from 'wsemi/src/pmConvertResolve.mjs'
 import oo from 'wsemi/src/oo.mjs'
-import { chkPath, toAbsPath, chkOpt, chkInp, maskText, getClock, rdInt, rdBool, rdFun, rdStateName, rdStr, rdFileName, rdFormatTime, readJson, readJsonStrict, normState, writeJson } from './_util.mjs'
+import { chkPath, chkOpt, chkInp, maskText, getClock, rdInt, rdBool, rdFun, rdStateName, rdStr, rdFileName, rdFormatTime, readJson, readJsonStrict, normState, writeJson } from './_util.mjs'
 
 
 //RESERVED, 狀態檔之保留欄位: 由本套件維護, 呼叫端之inp不得覆寫(傳入時忽略)
@@ -81,7 +82,7 @@ function WSysstateCore(fdState, opt, fs) {
 
     //fp為回傳之原字串; fpAbs於建立當下轉絕對路徑, 其後之讀寫只用該值(R-SS-13)
     let fp = path.join(fdState, fn)
-    let fpAbs = toAbsPath(fp)
+    let fpAbs = fsGetAbsPath(fp)
 
     //本輪之錯誤(最後nErrKeep則, 已遮憑證)與則數、本輪開始時間
     let errs = []

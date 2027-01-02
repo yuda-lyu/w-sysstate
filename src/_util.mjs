@@ -31,34 +31,13 @@ let formatTimeDef = (d) => {
 }
 
 
-//chkPath, 路徑類之一般參數(S4): 非空字串且不含NUL字元, 否則拋錯(判定與訊息由wsemi chkPath單一擁有, 不含輸入值, V19、V20; 本函數只包失敗通道)
+//chkPath, 路徑類之一般參數(S4): 非空字串、不含NUL字元, 且其本身與任一段皆不為純空白, 否則拋錯(判定與訊息由wsemi chkPath單一擁有, 不含輸入值, V19、V20; 本函數只包失敗通道)
 let chkPath = (v, name) => {
-    let msg = chkPathMsg(v, name)
+    let msg = chkPathMsg(v, name, { nonBlank: true })
     if (msg !== '') {
         throw new Error(msg)
     }
     return v
-}
-
-
-//reFull, Windows之完整路徑: 磁碟代號加分隔字元, 或以兩個分隔字元起首(網路分享與\\?\)
-let reFull = /^(?:[A-Za-z]:[\\/]|[\\/]{2})/
-
-
-//toAbsPath, 狀態檔路徑於建立當下轉為絕對路徑(規則帳本R-SS-13), 於檢測之後呼叫, 其後之讀寫與排隊只用該值, 不受工作目錄之改變影響
-//  已為完整路徑者原樣交回; Windows之其餘者以path.resolve: 只給根或磁碟代號者(/a、C:a)亦須定案, 而系統本即以字面消去..
-//  其他平台只接上工作目錄而不消去..: 其前為目錄連結者, 系統由連結之目標往上, 以字面消去會指到他處
-//  取不到工作目錄者(如該資料夾已被刪除)交回原字串而不拋錯, 由其後之讀寫回報; p為路徑模組, 只供測試指定平台
-let toAbsPath = (fp, p = path) => {
-    try {
-        if (p.sep === '\\') {
-            return reFull.test(fp) ? fp : p.resolve(fp)
-        }
-        return p.isAbsolute(fp) ? fp : `${p.resolve()}/${fp}`
-    }
-    catch (err) {
-        return fp
-    }
 }
 
 
@@ -324,7 +303,6 @@ let writeJson = (fp, obj, { fs, retries, pretty }) => {
 export {
     formatTimeDef,
     chkPath,
-    toAbsPath,
     chkOpt,
     chkInp,
     snapArr,

@@ -23,3 +23,4 @@
 | 2026-12-29 | 全域技能 | role-coder-for-test | #17 〈亂數種子〉建議加一點:自寫亂數源不用以浮點相乘之線性同餘(乘積逾 2^53 即失去低位而進入短週期),改用 `Math.imul` 之 32 位元實作;並以「不同序列之內容相異」確認涵蓋數 | 本套件新舊對拍首跑 250 序列,不同處以固定間隔 22 出現,實際只有約 22 種序列 |
 | 2026-12-31 | 自有套件 | wsemi `pmKeyMutex` | #15 之結果:wsemi 1.9.132 已提供 `startNow`,本套件改用之並刪去自寫計數;無待辦 | `src/WSysstateAlarmCore.mjs` 之 `inOrder`;`test/unit-round.test.mjs` |
 | 2027-01-01 | 自有套件 | wsemi | #18 建議提供「路徑於呼叫當下定案」之函數(完整路徑原樣交回、Windows 之其餘者以 `path.resolve`、其他平台只接工作目錄而不消去 `..`、取不到工作目錄者交回原字串):跨套件規格要求收路徑之函數於檢測後、任何等待前轉絕對,現由各套件各寫一份同內容之 `toAbsPath`,日後改判準須逐一同步 | 本套件 `src/_util.mjs` 之 `toAbsPath`;w-orm-lowdb、w-canvas 各有同內容之 `src/toAbsPath.mjs` |
+| 2027-01-02 | 自有套件 | w-sysstate(承接 #18) | #19 wsemi 1.9.136 起已提供 `fsGetAbsPath`;該函數對只有空白者原樣交回,故入口先拒收本身或任一段為純空白之路徑,再改用之;自寫之 `toAbsPath` 已刪除 | R-SS-13;改前以全形空白作檔名於 Windows 實跑可寫出 |

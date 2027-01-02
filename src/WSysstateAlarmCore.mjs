@@ -8,8 +8,10 @@ import ispm from 'wsemi/src/ispm.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import oo from 'wsemi/src/oo.mjs'
 import fsRealPath from 'wsemi/src/fsRealPath.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
+import foldFileName from 'wsemi/src/foldFileName.mjs'
 import pmKeyMutex from 'wsemi/src/pmKeyMutex.mjs'
-import { chkPath, toAbsPath, chkOpt, snapArr, snapVal, maskText, isTimeVal, toDate, msOf, getClock, rdInt, rdFun, rdFormatTime, readJson, readJsonStrict, writeJson } from './_util.mjs'
+import { chkPath, chkOpt, snapArr, snapVal, maskText, isTimeVal, toDate, msOf, getClock, rdInt, rdFun, rdFormatTime, readJson, readJsonStrict, writeJson } from './_util.mjs'
 
 
 //RECOVERED, MSG_NO_SEND_MSG, 預設之恢復理由, 與寄送拋錯而無訊息時之字樣
@@ -24,10 +26,10 @@ let inOrder = (key, fun) => mutex(key, fun, { startNow: true })
 
 
 //keyOf, 狀態檔之排隊鍵: 取實體位置, 使相對路徑、大小寫、目錄連結等不同寫法指同一檔者排在一起; 無法取得者用絕對路徑
-//  Windows另轉小寫: 檔名之大小寫隨最近一次寫入所給之寫法而變(寫檔以改名完成), 尚不存在者亦只能照所給之寫法, 不轉則同一檔於各輪間得不同之鍵
+//  Windows另以wsemi foldFileName逐字元轉小寫: 檔名之大小寫隨最近一次寫入所給之寫法而變(寫檔以改名完成), 尚不存在者亦只能照所給之寫法, 不轉則同一檔於各輪間得不同之鍵; 不以整串轉小寫: 字尾之希臘字母Σ得到另一字元而與其小寫不同
 let keyOf = (fp) => {
     let p = fsRealPath(fp) ?? path.resolve(fp)
-    return process.platform === 'win32' ? p.toLowerCase() : p
+    return process.platform === 'win32' ? foldFileName(p) : p
 }
 
 
@@ -99,7 +101,7 @@ function WSysstateAlarmCore(fpState, opt, fs) {
     let retries = rdInt(rd, 'retries', 3, 0)
 
     //fpAbs, 於建立當下轉絕對路徑, 其後之讀寫與排隊(排隊者輪到時亦然)只用該值(R-SS-13)
-    let fpAbs = toAbsPath(fpState)
+    let fpAbs = fsGetAbsPath(fpState)
 
     //read, 讀狀態(讀取類: 不存在、讀不到或損毀回{}, 載明行為)
     let read = () => {

@@ -33,9 +33,17 @@
 - 驗證:`npm test` 249 passing;新增之案對改前之 `src` 有 17 案紅;逐項改回 11 項皆轉紅;新舊隨機序列對拍 5,245 次 0 不同;mutcheck 76 項全殺.
 - 判準與站點見規則帳本 R-SS-05、R-SS-07、R-SS-13;經驗見 `sgud/exp/experience.md` 第九節.
 
+## 2027-01-02:同檔判定改用共用函數(晚於 1.0.33)
+
+- 改程式:`round` 之排隊鍵於 Windows 以 wsemi `foldFileName` 逐字元折疊:狀態檔當下不存在(如寄送期間被外部移除)而只能以所給之寫法比對者,字尾為希臘字母 `Σ` 之名稱亦不分大小寫(R-SS-05).
+- 改程式(破壞性):`fdState`、`fpState`、`readSysstate` 之 `fp` 拒收本身或任一段為純空白者;其後以 wsemi `fsGetAbsPath` 定案,刪除自寫之 `toAbsPath`(R-SS-13).
+- 未改:讀檔之 `readJsonCore` 維持自行判讀錯誤碼:換用 `fsReadJson` 之 `state` 會使 `ENOTDIR` 由拋錯變為沒有檔案.
+- 驗證:`npm test` 248 passing;新增之案對改前之 `src` 為紅(拒收純空白之兩案另以拿掉 `nonBlank` 證明轉紅);全部碼位與 15 種名稱之新舊比對,改變者只有含字尾 `Σ` 或 `U+0130` 者;mutcheck 4 項全殺;eslint 0.
+- 判準與站點見規則帳本 R-SS-05、R-SS-13;經驗見 `sgud/exp/experience.md` 第十節.
+
 ## 相容、限制與缺口
 
-- 已發布最新版 1.0.32(第 866 項隨 1.0.11、第 916 項隨 1.0.14、ss1826 隨 1.0.31、fa1926 隨 1.0.32);上述 sc2072 之改動晚於 1.0.32(版本號、`dist`、`docs/` 由發布流程更新);行為改變見 README〈Breaking changes〉.1.0.7(含)以前寄存之待寄恢復只有 `key`、`title`、`reason`、`at`,1.0.8(含)以前以原型屬性名為 key 之事項缺 `since`,使用端須容許缺欄.
+- 現行版本 1.0.33(第 866 項隨 1.0.11、第 916 項隨 1.0.14、ss1826 隨 1.0.31、fa1926 隨 1.0.32、sc2072 隨 1.0.33);上述 2027-01-02 之改動晚於 1.0.33(版本號、`dist`、`docs/` 由發布流程更新);行為改變見 README〈Breaking changes〉.1.0.7(含)以前寄存之待寄恢復只有 `key`、`title`、`reason`、`at`,1.0.8(含)以前以原型屬性名為 key 之事項缺 `since`,使用端須容許缺欄.
 - 與使用端現行寫法之相容:以 10 步呼叫序列比對 `state`、`nFail`、`errMsg`、附加欄位,src 與 dist 皆相同(2026-11-30);狀態檔多出 `nRun`、`nFailTotal`、`timeStart`、`timeEnd`、`durationMs`、`timeLastErr`、`timeLastOk`.
 - 已知限制:不處理多行程同時寫同一狀態檔;同一行程內同檔之 `round` 自動排隊,其 `send`、`resolveReason` 永不完成或於其內等待同檔之 `round` 者不會結束;事項之 `key` 與紀錄器之附加欄位不遮罩(R-SS-07).
 - 已知限制(2026-12-29 裁定維持,README 載明):事項之欄位名(非 `key`)或紀錄器附加欄位名為 `__proto__` 者被丟棄(`pickIssue`、`pickExtras` 以一般物件承載;2026-12-03 第 841 項探測).

@@ -37,6 +37,10 @@ let revoked = (o = {}) => {
     return p.proxy
 }
 
+//BLANKS, 本身或其中一段為純空白(含全形、不換行空白)之路徑與其訊息
+let BLANKS = [[' ', 'must be a non-blank string'], ['\t', 'must be a non-blank string'], ['\u3000', 'must be a non-blank string'], ['\u00a0', 'must be a non-blank string'], ['./a/ /b.json', 'must not contain a blank path segment'], ['a/\u3000', 'must not contain a blank path segment']]
+
+
 describe('WSysstateAlarm 告警事項之狀態機', function() {
 
     before(function() {
@@ -277,6 +281,9 @@ describe('WSysstateAlarm 告警事項之狀態機', function() {
     it('opt本身非一般物件即無效(V4): 工廠同步拋錯、round之opt reject; fpState無效拋錯; opt各鍵非預期改用預設(K3)', async function() {
         for (let v of [undefined, '', null, 5, {}, 'a\0b', revoked()]) {
             assert.throws(() => WSysstateAlarm(v), /^Error: invalid fpState: must (be a non-empty string|not contain a NUL character)$/)
+        }
+        for (let [v, msg] of BLANKS) {
+            assert.throws(() => WSysstateAlarm(v), { message: `invalid fpState: ${msg}` })
         }
         for (let v of [5, 'x', ['a'], new Date(), revoked()]) {
             assert.throws(() => WSysstateAlarm(`${T}/v4/state.json`, v), /^Error: invalid opt: must be an object$/)

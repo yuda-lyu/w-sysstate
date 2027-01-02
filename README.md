@@ -295,7 +295,7 @@ fs.rmSync(fd, { recursive: true, force: true })
 Options (`opt`; unexpected values use the default as above): `nMissRecover` (2), `retryMs` (600000), `nRecoverKeep` (200, max recoveries kept), `now` (clock function), `formatTime` (receives a copy of the Date; changing it does not affect the retry throttling; it must return a non-empty string, otherwise `round` rejects with `invalid opt.formatTime: must return a non-empty string` without writing, because a non-string `notifiedAt` would make an issue look never notified: sent again every round and never recovered), `retries` (3), `debug`, `funLog`. Options of `round(issues, opt)`: `now` (Date or milliseconds), `send`, `resolveReason`, `debug`, `funLog`.
 
 ## Errors
-- Required arguments are checked first and an invalid one throws synchronously (or rejects for `round`) without writing: `fdState`, `fpState` and `fp` of `readSysstate(fp)` must be non-empty strings without NUL (`invalid fdState: must be a non-empty string`), `items` of `judgeStale` must be an array (`invalid items: must be an array`), `issues` of `round` must be an array of valid issues (`invalid issues: must be an array`, `invalid issues[i]: must be an object with a non-empty string key`). Messages do not contain the given values.
+- Required arguments are checked first and an invalid one throws synchronously (or rejects for `round`) without writing: `fdState`, `fpState` and `fp` of `readSysstate(fp)` must be non-empty strings without NUL, and neither blank nor with a blank folder or file name in them (`invalid fdState: must be a non-empty string`, `… must be a non-blank string`, `… must not contain a blank path segment`; blank means white space only, including full-width and no-break spaces), `items` of `judgeStale` must be an array (`invalid items: must be an array`), `issues` of `round` must be an array of valid issues (`invalid issues: must be an array`, `invalid issues[i]: must be an object with a non-empty string key`). Messages do not contain the given values.
 - `opt` (and the `opt` of `round`) must be a plain object (prototype `Object.prototype` or `null`), `undefined` or `null`; anything else, including an instance of a class and an object made by `Object.create(proto)`, throws `invalid opt: must be an object` (rejects for `round`).
 - `inp` of the recorder methods must be a plain object (same rule), `undefined` or `null`; anything else throws `invalid inp: must be an object` without writing (and `fail` does not record its error). An issue of `round` must be a plain object too.
 - `opt.fn` is the write target: given and not a single file name, it throws `invalid opt.fn: must be a non-empty string`, `invalid opt.fn: must not contain a NUL character` or `invalid opt.fn: must be a single file or folder name (...)` (no value in the message) before anything is written.
@@ -313,6 +313,13 @@ Options (`opt`; unexpected values use the default as above): `nMissRecover` (2),
 - `onChange` that writes on every call, and `send` or `resolveReason` that awaits a `round` on the same file, never end.
 
 ## Breaking changes
+
+### Later than 1.0.33
+
+| Before | Now | What to change |
+|---|---|---|
+| On Windows, two `fpState` that differ only in letter case shared one queue of `round`, except when a word in the path ended with the Greek letter `Σ` and the file did not exist at that moment (for example, removed by another program while `send` was running) | They share one queue in that case as well | None |
+| `fdState`, `fpState` and `fp` of `readSysstate(fp)` could be blank (white space only, such as a full-width space) or contain a blank folder or file name | They are refused: `invalid fpState: must be a non-blank string` or `invalid fpState: must not contain a blank path segment` | Give a name with visible characters; rename a state file or folder that has such a name |
 
 ### Later than 1.0.32
 

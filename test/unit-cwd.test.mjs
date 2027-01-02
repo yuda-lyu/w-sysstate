@@ -4,9 +4,7 @@ import fs from 'fs'
 import path from 'path'
 import { spawnSync } from 'child_process'
 import assert from 'assert/strict'
-import * as util from '../src/_util.mjs'
 
-let { toAbsPath } = util
 let T = path.resolve('./test/_tmp/cwd')
 let fpRunner = path.resolve('./test/tools/cwdRunner.mjs')
 let t0 = Date.parse('2026-11-29T04:00:00Z')
@@ -93,34 +91,6 @@ describe('相對路徑於建立當下定案', function() {
     it('readSysstate為單次讀取: 各次呼叫取當下之工作目錄, 絕對路徑者不變', function() {
         assert.deepEqual(run('readOnce').res, { nRuns: [5, 50] })
         assert.deepEqual(run('readOnce', { mode: 'abs' }).res, { nRuns: [5, 5] })
-    })
-
-    it('toAbsPath: 完整路徑原樣交回; Windows之其餘者(含只給根或磁碟代號)補上磁碟與工作目錄, 其他平台之相對路徑只接於工作目錄之後而保留..', function() {
-        let w = path.win32
-        for (let fp of ['C:\\a\\..\\b.json', 'C:/a/b.json', '\\\\srv\\share\\b.json', '//srv/share/b.json', '\\\\?\\C:\\a\\b.json']) {
-            assert.equal(toAbsPath(fp, w), fp)
-        }
-        for (let fp of ['a\\..\\b.json', 'b.json', '\\a\\b.json', '/a/b.json', 'C:b.json', 'x/C:/c.json']) {
-            let r = toAbsPath(fp, w)
-            assert.equal(r, w.resolve(fp))
-            assert.match(r, /^[A-Za-z]:\\/)
-        }
-        let p = path.posix
-        assert.equal(toAbsPath('/a/../b.json', p), '/a/../b.json')
-        assert.equal(toAbsPath('a/../b.json', p), `${p.resolve()}/a/../b.json`)
-        assert.equal(toAbsPath('b.json', p), `${p.resolve()}/b.json`)
-    })
-
-    it('toAbsPath: 取不到工作目錄(如該資料夾已被刪除)時不拋錯, 交回原字串; 絕對路徑不取工作目錄', function() {
-        let bad = {
-            ...path.posix,
-            resolve: () => {
-                throw new Error('ENOENT: uv_cwd')
-            },
-        }
-        assert.equal(toAbsPath('a/b.json', bad), 'a/b.json')
-        assert.equal(toAbsPath('/a/b.json', bad), '/a/b.json')
-        assert.equal(toAbsPath('a\\b.json', { ...bad, sep: '\\' }), 'a\\b.json')
     })
 
 })

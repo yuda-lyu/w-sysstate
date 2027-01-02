@@ -82,6 +82,28 @@ describe('告警round之重疊呼叫與資料隔離', function() {
         }
     })
 
+    it('寄送期間狀態檔被外部移除, 其後以只差大小寫(含位於字尾之希臘字母Σ)之寫法再呼叫者, 於Windows仍為同一檔而依序', async function() {
+        if (process.platform !== 'win32') {
+            this.skip()
+        }
+        for (let ns of [['State.json', 'STATE.json'], ['ασ_x.json', 'ΑΣ_x.json'], ['ΑΣ', 'ασ']]) { //狀態檔不存在時取不到磁碟上之寫法, 只能以所給之寫法比對
+            let g = gate()
+            let n = 0
+            let send = (pm) => async() => {
+                n++
+                await pm
+                return true
+            }
+            let p1 = WSysstateAlarm(`${T}/gone/${ns[0]}`).round([{ key: 'A' }], { now: t0, send: send(g.pm) })
+            fs.unlinkSync(`${T}/gone/${ns[0]}`)
+            let p2 = WSysstateAlarm(`${T}/gone/${ns[1]}`).round([{ key: 'A' }], { now: t0, send: send() })
+            await turn()
+            g.open()
+            let rs = await Promise.all([p1, p2])
+            assert.deepEqual([n, rs.map((r) => r.reason)], [1, ['sent', 'nothing']], ns[0])
+        }
+    })
+
     it('不同狀態檔互不等待', async function() {
         let g = gate()
         let p1 = WSysstateAlarm(`${T}/sep/a.json`).round([{ key: 'A' }], { now: t0, send: () => g.pm })
